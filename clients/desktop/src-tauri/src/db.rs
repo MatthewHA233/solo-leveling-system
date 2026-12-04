@@ -6368,6 +6368,12 @@ fn seed_feature_bindings(conn: &rusqlite::Connection) -> Result<(), String> {
         // 洪流域：锚点提取/沉淀/锚点域地图
         ("context_anchor", "qwen3.6-flash".to_string()),
         ("anchor_extract", "qwen3.6-flash".to_string()),
+        // 笔记：给锚点句出题（只出题，不评价）
+        ("anchor_challenge", "qwen3.6-plus".to_string()),
+        // 笔记：给还没归领域的锚点提议挂到哪（只提议，人来认）
+        ("anchor_placement", "qwen3.6-plus".to_string()),
+        // 笔记：给标成「自己写的文章」的页面写一段梗概
+        ("article_summary", "qwen3.6-plus".to_string()),
         ("thought_distill", "qwen3.6-flash".to_string()),
         ("anchor_cluster_name", "qwen3.6-flash".to_string()),
         ("anchor_embedding", "text-embedding-v4".to_string()),

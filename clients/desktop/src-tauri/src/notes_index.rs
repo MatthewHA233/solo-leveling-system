@@ -33,7 +33,12 @@ pub const BLOCK_ANCHOR_SENTENCE: &str = "anchorSentence";
 const INLINE_ANCHOR_REF: &str = "anchorRef";
 const INLINE_PAGE_MENTION: &str = "pageMention";
 const STYLE_THOUGHT: &str = "thought";
-const STYLE_THOUGHT_HL: &str = "thoughtHl";
+/// 涂上的原文：一条批注可以涂好几片，几条批注涂的字可以交叠。交叠的批注各占一个「层」，
+/// 每层是一个样式名（前端 editor/thought-marks.ts 的 THOUGHT_HL_STYLES，两边要一致）
+/// 原文里被标成锚点的那个词（或短语）：值是「锚点 id」，后面可以再跟一个空格和「这里对应的那句锚点句的块 id」。
+/// 它和行内的 # 引用一样算一处引用，只是原文的字不变（前端 editor/anchor-highlight.ts 的 ANCHOR_HL_STYLE，两边要一致）
+const STYLE_ANCHOR_HL: &str = "anchorHl";
+const STYLE_THOUGHT_HLS: [&str; 4] = ["thoughtHl", "thoughtHl2", "thoughtHl3", "thoughtHl4"];
 
 /// 锚点句隔多久再改才算新的一版（之内的改动并进当前这一版，免得打字的每一下都留一版）
 const VERSION_MERGE_SECS: i64 = 600;
@@ -103,9 +108,15 @@ pub(crate) fn init_index_tables(conn: &Connection) -> Result<(), String> {
         ("source_kind", "TEXT"),
         ("source_id", "TEXT"),
         ("context_page_id", "TEXT"),
+        // 普通页面标成「自己写的文章」的时刻（没标是空）；标了就出现在想法卡片里，显示标题 + 梗概
+        ("authored_at", "TEXT"),
+        ("summary", "TEXT NOT NULL DEFAULT ''"),
     ] {
         add_column_if_missing(conn, "note_pages", column, decl)?;
     }
+    // 原文里实际被标成锚点的那几个字。它可以和锚点的名字不一样（英文的变形、或者一段话嫁接到某个锚点上），
+    // 引用的摘录里要靠它知道该高亮哪几个字。老的行内引用没有这一项，是空串
+    add_column_if_missing(conn, "note_refs", "word", "TEXT NOT NULL DEFAULT ''")?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_note_pages_kind ON note_pages(kind);
          CREATE INDEX IF NOT EXISTS idx_note_pages_source ON note_pages(source_kind, source_id);",
@@ -168,10 +179,13 @@ struct Extracted {
     blocks: Vec<FlatBlock>,
     refs: Vec<RefKey>,
     thoughts: Vec<ThoughtDraft>,
+    /// 每处「被标成锚点的词」实际是哪几个字（和 refs 里的那一项对应；同一个键出现多次取第一次的）
+    ref_words: Vec<(RefKey, String)>,
 }
 
 enum Atom {
-    Text { text: String, thought: String, hl: String },
+    /// mark = 这段字被标成了哪个锚点（STYLE_ANCHOR_HL 的原值），没标是空串
+    Text { text: String, thought: String, hls: Vec<String>, mark: String },
     Ref { anchor: String, sentence: String },
     Mention { page: String },
     Other,
@@ -188,20 +202,25 @@ fn style_value(item: &Value, key: &str) -> String {
 /// 一串行内内容 → 原子（链接里的文字摊平进来）
 fn push_atoms(items: &Value, out: &mut Vec<Atom>) {
     if let Some(s) = items.as_str() {
-        out.push(Atom::Text { text: s.to_string(), thought: String::new(), hl: String::new() });
+        out.push(Atom::Text { text: s.to_string(), thought: String::new(), hls: Vec::new(), mark: String::new() });
         return;
     }
     let Some(arr) = items.as_array() else { return };
     for item in arr {
         if let Some(s) = item.as_str() {
-            out.push(Atom::Text { text: s.to_string(), thought: String::new(), hl: String::new() });
+            out.push(Atom::Text { text: s.to_string(), thought: String::new(), hls: Vec::new(), mark: String::new() });
             continue;
         }
         match str_field(item, "type") {
             "text" => out.push(Atom::Text {
                 text: str_field(item, "text").to_string(),
                 thought: style_value(item, STYLE_THOUGHT),
-                hl: style_value(item, STYLE_THOUGHT_HL),
+                hls: STYLE_THOUGHT_HLS
+                    .iter()
+                    .map(|key| style_value(item, key))
+                    .filter(|id| !id.is_empty())
+                    .collect(),
+                mark: style_value(item, STYLE_ANCHOR_HL).trim().to_string(),
             }),
             "link" => {
                 if let Some(inner) = item.get("content") {
@@ -332,18 +351,39 @@ fn walk_blocks(
             .join(" | ");
 
         for run in &runs {
-            let mut prev_hl = String::new();
+            let mut prev_hls: Vec<String> = Vec::new();
+            let mut prev_mark = String::new();
             for (i, atom) in run.iter().enumerate() {
                 match atom {
-                    Atom::Text { text, thought, hl } => {
+                    Atom::Text { text, thought, hls, mark } => {
+                        // 被标成锚点的词：算一处引用。紧挨着的同一个标记（中间只是换了粗体之类）只算一次
+                        if !mark.is_empty() && *mark != prev_mark {
+                            let mut parts = mark.split_whitespace();
+                            if let Some(anchor) = parts.next() {
+                                let key = RefKey {
+                                    block_id: id.clone(),
+                                    anchor_id: anchor.to_string(),
+                                    sentence_id: parts.next().unwrap_or("").to_string(),
+                                    thought_id: thought.clone(),
+                                };
+                                out.ref_words.push((key.clone(), text.clone()));
+                                out.refs.push(key);
+                            }
+                        } else if !mark.is_empty() {
+                            // 同一个词被粗体之类切成了几段：字接在一起
+                            if let Some((_, word)) = out.ref_words.last_mut() {
+                                word.push_str(text);
+                            }
+                        }
+                        prev_mark = mark.clone();
                         if !thought.is_empty() {
                             draft_mut(&mut out.thoughts, thought_index, thought).text_parts.push((id.clone(), text.clone()));
                         }
-                        if !hl.is_empty() {
+                        for hl in hls {
                             let draft = draft_mut(&mut out.thoughts, thought_index, hl);
                             let same_block = draft.quote_parts.last().is_some_and(|(b, _)| *b == id);
-                            if same_block && prev_hl == *hl {
-                                // 紧挨着的同一片（中间只是换了粗体之类的样式）：接上
+                            if same_block && prev_hls.contains(hl) {
+                                // 紧挨着的同一片（中间只是换了粗体之类的样式，或者别的批注从这里开始交叠）：接上
                                 if let Some(piece) = draft.quote_parts.last_mut().and_then(|(_, pieces)| pieces.last_mut()) {
                                     piece.push_str(text);
                                 }
@@ -355,7 +395,7 @@ fn walk_blocks(
                                 draft.quote_parts.push((id.clone(), vec![text.clone()]));
                             }
                         }
-                        prev_hl = hl.clone();
+                        prev_hls = hls.clone();
                     }
                     Atom::Ref { anchor, sentence } => {
                         let left = neighbor_thought(run, i, false);
@@ -370,7 +410,8 @@ fn walk_blocks(
                             sentence_id: sentence.clone(),
                             thought_id: inside,
                         });
-                        prev_hl.clear();
+                        prev_hls.clear();
+                        prev_mark.clear();
                     }
                     Atom::Mention { .. } => {
                         let left = neighbor_thought(run, i, false);
@@ -379,9 +420,9 @@ fn walk_blocks(
                             let inside = left.to_string();
                             draft_mut(&mut out.thoughts, thought_index, &inside).text_parts.push((id.clone(), atom_text(atom)));
                         }
-                        prev_hl.clear();
+                        prev_hls.clear();
                     }
-                    Atom::Other => prev_hl.clear(),
+                    Atom::Other => prev_hls.clear(),
                 }
             }
         }
@@ -548,8 +589,9 @@ pub(crate) fn sync_page_index(conn: &Connection, page_id: &str, content: &mut Va
     for (key, count) in &counts {
         let created = old_refs.get(key).map(String::as_str).unwrap_or(now);
         conn.execute(
-            "INSERT INTO note_refs (page_id, block_id, anchor_id, sentence_id, thought_id, count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            params![page_id, &key.block_id, &key.anchor_id, &key.sentence_id, &key.thought_id, count, created],
+            "INSERT INTO note_refs (page_id, block_id, anchor_id, sentence_id, thought_id, count, created_at, word) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            params![page_id, &key.block_id, &key.anchor_id, &key.sentence_id, &key.thought_id, count, created,
+                extracted.ref_words.iter().find(|(k, _)| k == key).map(|(_, w)| w.trim()).unwrap_or("")],
         ).map_err(err)?;
     }
 
@@ -797,6 +839,29 @@ pub(crate) fn anchor_stats(conn: &Connection) -> Result<Vec<AnchorStat>, String>
     Ok(rows.filter_map(|r| r.ok()).collect())
 }
 
+/// 一个锚点连着的一个语境：这一页的正文里有指到它（或它的某一句）的 # 引用
+#[derive(Debug, Serialize)]
+pub struct AnchorContextLink {
+    pub anchor_id: String,
+    pub page_id: String,
+}
+
+/// 每个锚点连着哪些语境。引用它的那一页不在回收站里才算；锚点页之间互相引用不算语境。
+pub(crate) fn anchor_context_links(conn: &Connection) -> Result<Vec<AnchorContextLink>, String> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT r.anchor_id, r.page_id
+         FROM note_refs r
+         JOIN note_pages sp ON sp.id = r.page_id
+         JOIN note_pages a ON a.id = r.anchor_id
+         WHERE sp.deleted_at IS NULL AND sp.kind <> 'anchor' AND a.deleted_at IS NULL
+         ORDER BY r.anchor_id, sp.updated_at DESC",
+    ).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], |row| {
+        Ok(AnchorContextLink { anchor_id: row.get(0)?, page_id: row.get(1)? })
+    }).map_err(|e| e.to_string())?;
+    Ok(rows.filter_map(|r| r.ok()).collect())
+}
+
 #[derive(Debug, Serialize)]
 pub struct AnchorSentence {
     pub block_id: String,
@@ -881,13 +946,15 @@ pub struct Backlink {
     pub thought_text: String,
     pub thought_quote: String,
     pub created_at: String,
+    /// 原文里实际被标的那几个字（可以和锚点的名字不一样）；老的行内引用是空串
+    pub word: String,
 }
 
 pub(crate) fn anchor_backlinks(conn: &Connection, anchor_id: &str) -> Result<Vec<Backlink>, String> {
     let titles = page_titles(conn)?;
     let mut stmt = conn.prepare(
         "SELECT r.page_id, p.title, p.icon, p.kind, r.block_id, COALESCE(b.text, ''), r.sentence_id, r.thought_id,
-                COALESCE(t.text, ''), COALESCE(t.quote, ''), r.created_at
+                COALESCE(t.text, ''), COALESCE(t.quote, ''), r.created_at, r.word
          FROM note_refs r
          JOIN note_pages p ON p.id = r.page_id AND p.deleted_at IS NULL
          LEFT JOIN note_blocks b ON b.page_id = r.page_id AND b.id = r.block_id
@@ -908,6 +975,7 @@ pub(crate) fn anchor_backlinks(conn: &Connection, anchor_id: &str) -> Result<Vec
             thought_text: row.get(8)?,
             thought_quote: row.get(9)?,
             created_at: row.get(10)?,
+            word: row.get(11)?,
         })
     }).map_err(|e| e.to_string())?;
     Ok(rows.filter_map(|r| r.ok()).map(|mut b| {
@@ -923,14 +991,19 @@ pub struct ThoughtAnchor {
     pub title: String,
 }
 
-/// 一张想法卡片。两个来路：inline = 插在某一页里的批注；page = 单独写的（kind='thought' 的页面）
+/// 一张想法卡片。三个来路：inline = 插在某一页里的批注；page = 单独写的（kind='thought' 的页面）；
+/// article = 标成「自己写的文章」的普通页面（title 是标题，text 是梗概，时间是标上的时刻）
 #[derive(Debug, Serialize)]
 pub struct ThoughtCard {
     pub id: String,
     pub origin: String,
+    /// 文章的标题；别的两种是空串
+    pub title: String,
     pub text: String,
     /// 涂上的原文（只有批注有）
     pub quote: String,
+    /// 批注所在的那一段原文（去掉批注自己的话）：没有涂过原文的批注，靠它知道是对着哪里说的
+    pub around: String,
     /// 它在哪一页：批注 = 所在的语境页；单独写的 = 它自己
     pub page_id: String,
     /// 批注文字所在的块（跳回原处用；单独写的是空串）
@@ -965,8 +1038,10 @@ pub(crate) fn list_thoughts(conn: &Connection, before: Option<&str>, limit: i64)
             Ok(ThoughtCard {
                 id: row.get(0)?,
                 origin: "inline".to_string(),
+                title: String::new(),
                 text: row.get(1)?,
                 quote: row.get(2)?,
+                around: String::new(),
                 page_id: page_id.clone(),
                 block_id: row.get(4)?,
                 context_page_id: Some(page_id),
@@ -979,6 +1054,17 @@ pub(crate) fn list_thoughts(conn: &Connection, before: Option<&str>, limit: i64)
             })
         }).map_err(err)?;
         cards.extend(rows.filter_map(|r| r.ok()));
+    }
+    // 没涂过原文的批注：把它所在的那一段原文带上（批注自己的话从里面拿掉）
+    {
+        let mut stmt = conn.prepare("SELECT text FROM note_blocks WHERE page_id = ?1 AND id = ?2").map_err(err)?;
+        for card in cards.iter_mut().filter(|c| c.quote.is_empty() && !c.block_id.is_empty()) {
+            let block: Option<String> = stmt.query_row(params![&card.page_id, &card.block_id], |row| row.get(0)).optional().map_err(err)?;
+            if let Some(block) = block {
+                let rest = if card.text.is_empty() { block } else { block.replacen(&card.text, " ", 1) };
+                card.around = resolve_ref_tokens(rest.trim(), &titles);
+            }
+        }
     }
     {
         let mut stmt = conn.prepare(
@@ -1002,8 +1088,10 @@ pub(crate) fn list_thoughts(conn: &Connection, before: Option<&str>, limit: i64)
             Ok(ThoughtCard {
                 id: id.clone(),
                 origin: "page".to_string(),
+                title: String::new(),
                 text,
                 quote: String::new(),
+                around: String::new(),
                 page_id: id,
                 block_id: String::new(),
                 // 语境页不在了（进了回收站）就当没关联
@@ -1014,6 +1102,35 @@ pub(crate) fn list_thoughts(conn: &Connection, before: Option<&str>, limit: i64)
                 anchors: Vec::new(),
                 created_at: row.get(7)?,
                 updated_at: row.get(8)?,
+            })
+        }).map_err(err)?;
+        cards.extend(rows.filter_map(|r| r.ok()));
+    }
+
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, summary, title, authored_at, updated_at FROM note_pages
+             WHERE kind = 'page' AND authored_at IS NOT NULL AND deleted_at IS NULL AND authored_at < ?
+             ORDER BY authored_at DESC LIMIT ?",
+        ).map_err(err)?;
+        let rows = stmt.query_map(params![before, limit], |row| {
+            let id: String = row.get(0)?;
+            Ok(ThoughtCard {
+                id: id.clone(),
+                origin: "article".to_string(),
+                title: row.get(2)?,
+                text: row.get(1)?,
+                quote: String::new(),
+                around: String::new(),
+                page_id: id,
+                block_id: String::new(),
+                context_page_id: None,
+                context_title: String::new(),
+                context_icon: None,
+                context_kind: String::new(),
+                anchors: Vec::new(),
+                created_at: row.get(3)?,
+                updated_at: row.get(4)?,
             })
         }).map_err(err)?;
         cards.extend(rows.filter_map(|r| r.ok()));
@@ -1053,6 +1170,9 @@ pub(crate) fn thought_heatmap(conn: &Connection, since: &str) -> Result<Vec<Thou
             UNION ALL
             SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS n
               FROM note_pages WHERE kind = 'thought' AND deleted_at IS NULL AND created_at >= ?1 GROUP BY day
+            UNION ALL
+            SELECT substr(authored_at, 1, 10) AS day, COUNT(*) AS n
+              FROM note_pages WHERE kind = 'page' AND authored_at IS NOT NULL AND deleted_at IS NULL AND authored_at >= ?1 GROUP BY day
          ) GROUP BY day ORDER BY day ASC",
     ).map_err(|e| e.to_string())?;
     let rows = stmt.query_map(params![since], |row| Ok(ThoughtDay { day: row.get(0)?, count: row.get(1)? }))
@@ -1174,6 +1294,57 @@ mod tests {
         assert_ne!(ids[2], "dup");
         let n: i64 = conn.query_row("SELECT COUNT(*) FROM note_blocks WHERE page_id = 'p1'", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 3);
+    }
+
+    #[test]
+    fn marked_words_count_as_refs() {
+        let conn = open();
+        add_page(&conn, "book", "page", "一本书");
+        add_page(&conn, "anc", "anchor", "示例词");
+        // 同一个词被粗体切成两段：只算一处；另一处点到了某一句
+        let mut content = json!([
+            para("x", vec![
+                text("前面的字 "),
+                styled("示例", json!({ "anchorHl": "anc" })),
+                styled("词", json!({ "anchorHl": "anc", "bold": true })),
+                text(" 中间的字 "),
+                styled("示例词", json!({ "anchorHl": "anc s1" })),
+            ]),
+        ]);
+        sync_page_index(&conn, "book", &mut content, "2026-01-01 10:00:00").unwrap();
+        let rows: Vec<(String, String)> = conn
+            .prepare("SELECT anchor_id, sentence_id FROM note_refs WHERE page_id = 'book' ORDER BY sentence_id").unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().filter_map(|r| r.ok()).collect();
+        assert_eq!(rows, vec![("anc".to_string(), "".to_string()), ("anc".to_string(), "s1".to_string())]);
+        // 原文的字不变，块的文字里不多出引用记号
+        let block_text: String = conn.query_row("SELECT text FROM note_blocks WHERE page_id = 'book' AND id = 'x'", [], |r| r.get(0)).unwrap();
+        assert_eq!(block_text, "前面的字 示例词 中间的字 示例词");
+        assert_eq!(anchor_stats(&conn).unwrap()[0].refs, 2);
+    }
+
+    #[test]
+    fn thoughts_light_several_pieces_and_overlap() {
+        let conn = open();
+        add_page(&conn, "book", "page", "一本书");
+        // t1 涂了不挨着的两片（第二片在另一段）；t2 涂的一片和 t1 的第一片有交叠，用的是第二层
+        let mut content = json!([
+            para("x", vec![
+                styled("甲乙", json!({ "thoughtHl": "t1" })),
+                styled("丙丁", json!({ "thoughtHl": "t1", "thoughtHl2": "t2" })),
+                styled("戊己", json!({ "thoughtHl2": "t2" })),
+                text("，中间隔着没涂的字，"),
+                styled("（第一条）", json!({ "thought": "t1" })),
+                styled("（第二条）", json!({ "thought": "t2" })),
+            ]),
+            para("y", vec![text("另一段里 "), styled("庚辛", json!({ "thoughtHl": "t1" }))]),
+        ]);
+        sync_page_index(&conn, "book", &mut content, "2026-01-01 10:00:00").unwrap();
+        let quote = |id: &str| -> String {
+            conn.query_row("SELECT quote FROM note_thoughts WHERE id = ?1", [id], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(quote("t1"), "甲乙丙丁
+庚辛");
+        assert_eq!(quote("t2"), "丙丁戊己");
     }
 
     #[test]

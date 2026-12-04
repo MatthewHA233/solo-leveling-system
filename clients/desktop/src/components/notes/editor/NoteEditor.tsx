@@ -7,7 +7,7 @@
 // ══════════════════════════════════════════════
 
 import '@blocknote/mantine/style.css'
-import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { filterSuggestionItems, fragmentToBlocks, insertOrUpdateBlockForSlashMenu } from '@blocknote/core'
 import { zh } from '@blocknote/core/locales'
 import { syntaxHighlighter } from '@blocknote/code-block'
@@ -17,18 +17,35 @@ import {
   SideMenuController, SuggestionMenuController, useBlockNoteEditor, useComponentsContext, useCreateBlockNote, useEditorState,
   type DefaultReactSuggestionItem,
 } from '@blocknote/react'
-import { Columns2, Columns3, Columns4, FilePlus2, FileText, Hash, Lightbulb, MessageSquareQuote, Plus, Quote } from 'lucide-react'
+import { Columns2, Columns3, Columns4, Eraser, FilePlus2, FileText, Hash, Lightbulb, MessageSquareQuote, Plus, Quote } from 'lucide-react'
 import { fetchNotePage, resolveNoteAssetUrl, updateNotePage, uploadNoteAsset, type NotePageMeta } from '../../../lib/notes-api'
 import MoveToPicker from '../MoveToPicker'
 import { ancestorsOf, blocksToText, pageTitle } from '../note-model'
 import { guardSuggestionScroll } from './suggestion-scroll-guard'
-import { getNotePagesMap, openNotePage, setBlockDropHandler } from '../notes-store'
+import { announceIndexChanged, getNotePagesMap, openNotePage, setBlockDropHandler } from '../notes-store'
 import { NoteSideMenu } from './BlockActionsMenu'
+import { NoteContextMenu } from './NoteContextMenu'
+import { AnchorHoverPanel } from './AnchorHoverPanel'
+import { markAnchor, selectionForAnchor } from './anchor-highlight'
+import { CondenseExtension } from './condense'
+import { AnchorMark } from './anchor-mark'
 import { inlineToPlainText, NoteBlockActionsContext, withoutIds, type NoteBlockActions } from './block-actions'
 import { insertColumns, noteDropCursor } from './columns'
 import { noteSchema, type NoteEditorInstance, type NotePartialBlock } from './note-schema'
 import { CJK_SLASH, isEmptyLine, withPinyinAliases } from './slash-aliases'
-import { cursorInThought, insertThought, removeThought, ThoughtExtension, thoughtAtSelection } from './thought-marks'
+import {
+  insertThought, removeSelectionFromThought, removeThought,
+  placeCursor, ThoughtExtension, thoughtsLightingSelection, thoughtWordsAtSelection,
+} from './thought-marks'
+
+/** 连着打两个开括号（全角 【【 或半角 [[，混着打也行）= 放一个锚点 */
+const OPEN_BRACKETS = '【['
+
+/** 正要打的这个开括号前面，是不是已经有一个开括号了 */
+function afterOpenBracket(tr: { selection: { empty: boolean; $from: { nodeBefore: { text?: string | null } | null } } }): boolean {
+  const before = tr.selection.$from.nodeBefore?.text ?? ''
+  return tr.selection.empty && before !== '' && OPEN_BRACKETS.includes(before.slice(-1))
+}
 
 const NOTE_DICTIONARY = {
   ...zh,
@@ -59,9 +76,11 @@ export interface NoteEditorProps {
   readonly onCreateAnchor: (title: string) => Promise<NotePageMeta | null>
   /** 块菜单里跨页面的操作失败了（移动到、转成页面） */
   readonly onError: (message: string) => void
+  /** 右侧栏（你的那一栏）开着没有：开着时锚点句在栏里写，不弹悬浮面板 */
+  readonly sideOpen?: boolean
 }
 
-export default function NoteEditor({ pageId, pageKind, initialContent, readOnly, onChange, onReady, onCreateChildPage, onCreateAnchor, onError }: NoteEditorProps) {
+export default function NoteEditor({ pageId, pageKind, initialContent, readOnly, onChange, onReady, onCreateChildPage, onCreateAnchor, onError, sideOpen }: NoteEditorProps) {
   const editor = useCreateBlockNote({
     schema: noteSchema,
     dictionary: NOTE_DICTIONARY,
@@ -69,7 +88,7 @@ export default function NoteEditor({ pageId, pageKind, initialContent, readOnly,
     initialContent: initialContent.length > 0 ? (initialContent as NotePartialBlock[]) : undefined,
     uploadFile: async (file: File) => (await uploadNoteAsset(file, pageId)).url,
     resolveFileUrl: async (url: string) => resolveNoteAssetUrl(url),
-    extensions: [syntaxHighlighter, ThoughtExtension()],
+    extensions: [syntaxHighlighter, ThoughtExtension(), CondenseExtension()],
     tabBehavior: 'prefer-indent',
     // 落点线：信号橙；拖到块的左右边缘画竖线 = 放成并排分栏（见 columns.ts）
     dropCursor: noteDropCursor,
@@ -185,7 +204,8 @@ export default function NoteEditor({ pageId, pageKind, initialContent, readOnly,
     return items
   }, [editor, pageId, onCreateChildPage])
 
-  // # 引用锚点：列出已有的锚点；敲的词还没有，就给一项「新建锚点」
+  // 【【 或 [[（全角半角都认）：在自己写的话里放一个锚点。列出已有的锚点；敲的词还没有，就给一项「新建锚点」。
+  //   放进去的是那个词本身，带着锚点的高亮（和 Ctrl+Shift+R 标出来的一样），前面不带 #。
   const getAnchorItems = useCallback(async (query: string): Promise<DefaultReactSuggestionItem[]> => {
     const pages = getNotePagesMap()
     const q = query.trim().toLowerCase()
@@ -199,17 +219,25 @@ export default function NoteEditor({ pageId, pageKind, initialContent, readOnly,
         return aHead - bHead || b.updatedAt.localeCompare(a.updatedAt)
       })
       .slice(0, MENTION_LIMIT)
-    const insertRef = (id: string) => {
-      const ref = { type: 'anchorRef' as const, props: { anchorId: id, sentenceId: '' } }
-      // 在批注的话里插引用：后面不补空格（空格不带批注的样式，会把这条批注切成两截）
-      editor.insertInlineContent(cursorInThought(editor.prosemirrorState) ? [ref] : [ref, ' '])
+    const insertRef = (id: string, title: string) => {
+      const view = editor.prosemirrorView
+      if (!view) return
+      // 菜单已经把第二个括号和后面敲的字删掉了，前面还剩第一个括号：一起拿掉
+      const { from } = view.state.selection
+      if (from > 0 && OPEN_BRACKETS.includes(view.state.doc.textBetween(from - 1, from))) {
+        view.dispatch(view.state.tr.delete(from - 1, from))
+      }
+      // 在批注的话里放锚点：这个词仍然算批注的话
+      const thought = thoughtWordsAtSelection(view.state)
+      editor.insertInlineContent([{ type: 'text', text: title, styles: { anchorHl: id, ...(thought ? { thought } : {}) } }])
+      announceIndexChanged()
     }
     const items: DefaultReactSuggestionItem[] = matched.map((p) => ({
-      title: `#${pageTitle(p)}`,
+      title: `#${pageTitle(p)}`,  // 菜单是文字外面：带 #，一眼看出是锚点
       subtext: ancestorsOf(p.id, pages).map((a) => pageTitle(a)).join(' / ') || undefined,
-      group: '引用锚点',
+      group: '锚点',
       icon: p.icon ? <span className="nt-suggest-emoji">{p.icon}</span> : <Hash size={16} />,
-      onItemClick: () => insertRef(p.id),
+      onItemClick: () => insertRef(p.id, pageTitle(p)),
     }))
     const exact = anchors.some((p) => pageTitle(p).toLowerCase() === q)
     if (q && !exact) {
@@ -218,7 +246,7 @@ export default function NoteEditor({ pageId, pageKind, initialContent, readOnly,
         group: '新建',
         icon: <Plus size={16} />,
         onItemClick: () => {
-          void onCreateAnchor(query.trim()).then((p) => { if (p) insertRef(p.id) })
+          void onCreateAnchor(query.trim()).then((p) => { if (p) insertRef(p.id, pageTitle(p)) })
         },
       })
     }
@@ -274,6 +302,23 @@ export default function NoteEditor({ pageId, pageKind, initialContent, readOnly,
     }
   }, [editor, onError])
 
+  // ── 把选中的词原地标成锚点（Ctrl+Shift+R）──
+  //   词本身就是锚点的名字：已经有同名的锚点就用它，没有就新建一个；原文的字不变，只是被高亮。
+  //   这个词在这里的锚点句不写在原文里，鼠标停在词上、在冒出来的小面板里写（AnchorHoverPanel.tsx）。
+  const makeAnchorFromSelection = useCallback(async () => {
+    const view = editor.prosemirrorView
+    const picked = view ? selectionForAnchor(view.state) : null
+    if (!view || !picked) return
+    const wanted = picked.text.toLowerCase()
+    const existing = [...getNotePagesMap().values()]
+      .find((p) => p.kind === 'anchor' && p.id !== pageId && pageTitle(p).trim().toLowerCase() === wanted)
+    const anchor = existing ?? await onCreateAnchor(picked.text)
+    if (!anchor) return
+    // 新建锚点要等一下：这期间正文要是变了（选的那片字不在原处了），就不标
+    if (view.state.doc.textBetween(picked.from, Math.min(picked.to, view.state.doc.content.size), ' ') !== picked.text) return
+    if (markAnchor(view, picked.from, picked.to, anchor.id)) announceIndexChanged()
+  }, [editor, pageId, onCreateAnchor])
+
   // 把正在拖的块丢到侧栏某个页面上：移到那一页（拖到当前页自己身上不算）
   useEffect(() => setBlockDropHandler((targetId) => {
     if (targetId === pageId || readOnly) return
@@ -297,11 +342,33 @@ export default function NoteEditor({ pageId, pageKind, initialContent, readOnly,
       const anchor = el?.getBoundingClientRect() ?? new DOMRect(window.innerWidth / 2 - 170, window.innerHeight / 3, 0, 0)
       setMoveReq({ blockIds, anchor })
     },
-  }), [duplicate, turnIntoPage])
+    makeAnchorFromSelection: () => { void makeAnchorFromSelection() },
+  }), [duplicate, turnIntoPage, makeAnchorFromSelection])
+
+  // 右键：不要浏览器自带的那个菜单，换成照 Notion 的块菜单（NoteContextMenu.tsx）。
+  //   点在已有的选区里面：选区不动，菜单作用在选中的东西上；点在别处：先把光标落到点的位置。
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null)
+  const openContextMenu = (e: MouseEvent<HTMLDivElement>) => {
+    const view = editor.prosemirrorView
+    if (!view || !(e.target instanceof Node) || !view.dom.contains(e.target)) return
+    e.preventDefault()
+    const hit = view.posAtCoords({ left: e.clientX, top: e.clientY })
+    const { from, to, empty } = view.state.selection
+    const inside = hit != null && !empty && hit.pos >= from && hit.pos <= to
+    if (hit && !inside) placeCursor(view, hit.pos)
+    setCtxMenu({ x: e.clientX, y: e.clientY })
+  }
 
   // Ctrl+Shift+M 批注；Ctrl+D 创建副本（Notion 的快捷键）：有多选复制整片，没有就复制光标所在的块
   const onKeyDownCapture = (e: KeyboardEvent<HTMLDivElement>) => {
     if (readOnly || !(e.ctrlKey || e.metaKey) || e.altKey) return
+    // Ctrl+Shift+R：选中的词标成锚点（顺手挡住 WebView 的强制刷新）
+    if (e.shiftKey && e.key.toLowerCase() === 'r') {
+      e.preventDefault()
+      e.stopPropagation()
+      void makeAnchorFromSelection()
+      return
+    }
     if (e.shiftKey && e.key.toLowerCase() === 'm') {
       e.preventDefault()
       e.stopPropagation()
@@ -317,7 +384,7 @@ export default function NoteEditor({ pageId, pageKind, initialContent, readOnly,
 
   return (
     <NoteBlockActionsContext.Provider value={readOnly ? null : actions}>
-      <div onKeyDownCapture={onKeyDownCapture}>
+      <div onKeyDownCapture={onKeyDownCapture} onContextMenu={readOnly ? undefined : openContextMenu}>
         <BlockNoteView
           editor={editor}
           theme="dark"
@@ -332,10 +399,21 @@ export default function NoteEditor({ pageId, pageKind, initialContent, readOnly,
           <SuggestionMenuController triggerCharacter="/" getItems={getSlashItems} />
           <SuggestionMenuController triggerCharacter={CJK_SLASH} getItems={getSlashItems} shouldOpen={isEmptyLine} />
           <SuggestionMenuController triggerCharacter="@" getItems={getMentionItems} />
-          <SuggestionMenuController triggerCharacter="#" getItems={getAnchorItems} />
+          <SuggestionMenuController triggerCharacter="【" getItems={getAnchorItems} shouldOpen={afterOpenBracket} />
+          <SuggestionMenuController triggerCharacter="[" getItems={getAnchorItems} shouldOpen={afterOpenBracket} />
           <FormattingToolbarController formattingToolbar={NoteFormattingToolbar} />
         </BlockNoteView>
+        <AnchorHoverPanel editor={editor} pageId={pageId} readOnly={readOnly} disabled={sideOpen === true} onError={onError} />
       </div>
+      {ctxMenu && (
+        <NoteContextMenu
+          editor={editor}
+          at={ctxMenu}
+          onMakeAnchor={() => { void makeAnchorFromSelection() }}
+          onError={onError}
+          onClose={() => setCtxMenu(null)}
+        />
+      )}
       {moveReq && (
         <MoveToPicker
           anchor={moveReq.anchor}
@@ -355,11 +433,39 @@ function NoteFormattingToolbar() {
     <FormattingToolbar>
       {getFormattingToolbarItems()}
       <ThoughtButton key="thoughtButton" />
+      <AnchorButton key="anchorButton" />
     </FormattingToolbar>
   )
 }
 
-/** 选区没碰到批注：涂上这片字并开始写批注；碰到了已有的批注：删掉那条批注 */
+/** 选中的词原地标成锚点 */
+function AnchorButton() {
+  const Components = useComponentsContext()
+  const editor = useBlockNoteEditor()
+  const actions = useContext(NoteBlockActionsContext)
+  const can = useEditorState({
+    editor,
+    selector: ({ editor: ed }) => ed.isEditable && selectionForAnchor(ed.prosemirrorState) != null,
+  })
+  if (!Components || !can || !actions?.makeAnchorFromSelection) return null
+  return (
+    <Components.FormattingToolbar.Button
+      className="bn-button"
+      label="设为锚点"
+      mainTooltip="设为锚点：选中的词原地成为一个锚点，高亮出来；它在这里的锚点句，鼠标停在词上再写"
+      secondaryTooltip="Ctrl+Shift+R"
+      onClick={actions.makeAnchorFromSelection}
+      icon={<AnchorMark size={16} />}
+    />
+  )
+}
+
+/**
+ * 批注的键：
+ *   · 批注：在这里放下一条锚点意图，接着打的字就是批注
+ *   · 删掉这条批注：选中的是某条批注的话
+ *   · 去掉涂色：选中的字上还留着以前涂的颜色（现在批注不再涂原文了，老的可以这样清掉）
+ */
 function ThoughtButton() {
   const Components = useComponentsContext()
   const editor = useBlockNoteEditor()
@@ -367,23 +473,44 @@ function ThoughtButton() {
     editor,
     selector: ({ editor: ed }) => {
       if (!ed.isEditable) return undefined
-      return { existing: thoughtAtSelection(ed.prosemirrorState) }
+      const pm = ed.prosemirrorState
+      return { words: thoughtWordsAtSelection(pm), lit: thoughtsLightingSelection(pm)[0] ?? '' }
     },
   })
   if (!Components || state === undefined) return null
-  const existing = state.existing
+  const view = editor.prosemirrorView
+  const Button = Components.FormattingToolbar.Button
+  if (state.words) {
+    return (
+      <Button
+        className="bn-button"
+        label="删掉这条批注"
+        mainTooltip="删掉这条批注"
+        isSelected
+        onClick={() => removeThought(view, state.words)}
+        icon={<MessageSquareQuote size={16} />}
+      />
+    )
+  }
   return (
-    <Components.FormattingToolbar.Button
-      className="bn-button"
-      label={existing ? '删掉这条批注' : '批注'}
-      mainTooltip={existing ? '删掉这条批注（涂色一起去掉）' : '批注：涂上这片字，在后面写下你的想法'}
-      secondaryTooltip={existing ? undefined : 'Ctrl+Shift+M'}
-      isSelected={existing !== ''}
-      onClick={() => {
-        if (existing) removeThought(editor.prosemirrorView, existing)
-        else insertThought(editor.prosemirrorView)
-      }}
-      icon={<MessageSquareQuote size={16} />}
-    />
+    <>
+      <Button
+        className="bn-button"
+        label="批注"
+        mainTooltip="批注：在这里放下一条锚点意图，写下你的想法"
+        secondaryTooltip="Ctrl+Shift+M"
+        onClick={() => { insertThought(view) }}
+        icon={<MessageSquareQuote size={16} />}
+      />
+      {state.lit && (
+        <Button
+          className="bn-button"
+          label="去掉涂色"
+          mainTooltip="去掉这片字上以前涂的颜色（批注还在）"
+          onClick={() => removeSelectionFromThought(view, state.lit)}
+          icon={<Eraser size={16} />}
+        />
+      )}
+    </>
   )
 }

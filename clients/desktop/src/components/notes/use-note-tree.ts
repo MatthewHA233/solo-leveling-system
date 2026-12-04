@@ -9,7 +9,7 @@ import {
 import { applyMove, indexPages, subtreeIds, type PageIndex } from './note-model'
 import { publishNotePages } from './notes-store'
 
-type LocalPatch = Partial<Pick<NotePageMeta, 'title' | 'icon' | 'favorite' | 'updatedAt'>>
+type LocalPatch = Partial<Pick<NotePageMeta, 'title' | 'icon' | 'favorite' | 'updatedAt' | 'kind'>>
 
 export interface NoteTree {
   readonly pages: readonly NotePageMeta[]

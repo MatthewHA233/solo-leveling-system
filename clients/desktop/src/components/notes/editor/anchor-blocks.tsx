@@ -1,6 +1,7 @@
 // 锚点相关的块和行内件的界面（schema 在 note-schema.tsx）：
 //   · 锚点句块：锚点页里的一条句子，带三类之一、能看以前的各版
-//   · # 引用：行内的 #词，指向一个锚点，可以再点到其中某一句
+//   · 行内引用（老的做法，以前打 # 插进去的）：指向一个锚点，可以再点到其中某一句。
+//     现在在文字里画成和锚点词一样的高亮，不带 #；新的锚点不再用它（见 anchor-highlight.ts）
 //   · 转录行：语境页里的一句转录，前面带时间，点了跳播
 
 import { useEffect, useState } from 'react'
@@ -14,6 +15,7 @@ import { formatNoteTime, pageTitle } from '../note-model'
 import { NOTES_TRANSCRIPT_SEEK_EVENT, openNotePage, useAnchorSentenceInfo, useNotePagesMap } from '../notes-store'
 import { SENTENCE_CATEGORIES, SENTENCE_CATEGORY_COLOR, SENTENCE_CATEGORY_LABEL, type SentenceCategory } from '../note-visuals'
 import PopMenu from '../PopMenu'
+import { AnchorMark } from './anchor-mark'
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -40,7 +42,7 @@ export function AnchorSentenceView({ blockId, category, editable, contentRef, on
         onClick={(e) => { const el = e.currentTarget; setCatAnchor((cur) => (cur ? null : el)) }}
         aria-label="这一句属于哪一类"
       >
-        <span className="nt-sentence-dot" />
+        <AnchorMark className="nt-sentence-mark" />
         {SENTENCE_CATEGORY_LABEL[category]}
       </button>
       <div className="nt-sentence-body" ref={contentRef} />
@@ -133,7 +135,7 @@ export function AnchorRefChip({ anchorId, sentenceId, editable, onPickSentence }
           setMenuAnchor((cur) => (cur ? null : el))
         }}
       >
-        #{pageTitle(meta)}
+        {pageTitle(meta)}
       </span>
       {menuAnchor && (
         <AnchorRefMenu

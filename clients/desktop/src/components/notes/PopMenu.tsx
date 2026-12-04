@@ -10,6 +10,8 @@ export interface PopMenuItem {
   readonly hint?: string
   readonly danger?: boolean
   readonly checked?: boolean
+  /** 点了不关菜单（换到下一层 / 返回上一层的那种项） */
+  readonly keepOpen?: boolean
   readonly onSelect: () => void
 }
 
@@ -32,7 +34,7 @@ export default function PopMenu({ anchor, items, onClose, placement = 'bottom-st
             type="button"
             className="nt-menu-item"
             data-danger={it.danger ? '1' : undefined}
-            onClick={() => { onClose(); it.onSelect() }}
+            onClick={() => { if (!it.keepOpen) onClose(); it.onSelect() }}
           >
             <span className="nt-menu-icon">{Icon && <Icon size={14} strokeWidth={2.1} />}</span>
             <span className="nt-menu-label">{it.label}</span>

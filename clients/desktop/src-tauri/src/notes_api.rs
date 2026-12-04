@@ -18,6 +18,8 @@
 //   GET    /api/notes/anchors/{id}/sentences  这个锚点里的锚点句
 //   GET    /api/notes/anchors/{id}/backlinks  谁引用了这个锚点
 //   GET    /api/notes/sentences/{page_id}/{block_id}/versions  一条锚点句的各版
+//   POST   /api/notes/import-legacy         旧数据迁进来用的一次性口子：带着原来的 id 和时间建页、换正文（迁完就删）
+//   POST   /api/notes/practice              记一次练习（再遇到时先回忆的那一遍 / 答 AI 出的题），只记过程
 //   ── 想法卡片 ──
 //   GET    /api/notes/thoughts?before=&limit=  全部想法卡片（批注 + 单独写的），按时间倒序
 //   POST   /api/notes/thoughts              单独写一张（未关联语境）
@@ -44,10 +46,10 @@ use std::sync::Arc;
 use crate::api::{ApiResponse, ApiState};
 use crate::db::Database;
 use crate::notes::{
-    is_valid_asset_name, note_assets_dir, CreateNotePageRequest, CreateThoughtRequest, EnsureContextRequest,
-    MoveNotePageRequest, NoteAsset, NotePage, NotePageMeta, NoteSearchHit, UpdateNotePageRequest, NOTE_ASSET_MAX_BYTES,
+    is_valid_asset_name, note_assets_dir, CreateNotePageRequest, CreateThoughtRequest, EnsureContextRequest, ImportLegacyReport, ImportLegacyRequest,
+    MoveNotePageRequest, NoteAsset, NotePage, NotePageMeta, NoteSearchHit, RecordPracticeRequest, UpdateNotePageRequest, NOTE_ASSET_MAX_BYTES,
 };
-use crate::notes_index::{AnchorSentence, AnchorStat, Backlink, ContextPage, SentenceVersion, ThoughtCard, ThoughtDay};
+use crate::notes_index::{AnchorContextLink, AnchorSentence, AnchorStat, Backlink, ContextPage, SentenceVersion, ThoughtCard, ThoughtDay};
 
 type Db = Arc<Database>;
 
@@ -80,6 +82,9 @@ where
         )
         .route("/api/notes/assets/{name}", get(get_asset))
         .route("/api/notes/anchor-stats", get(anchor_stats))
+        .route("/api/notes/anchor-contexts", get(anchor_context_links))
+        .route("/api/notes/practice", post(record_practice))
+        .route("/api/notes/import-legacy", post(import_legacy))
         .route("/api/notes/anchors/{id}/sentences", get(anchor_sentences))
         .route("/api/notes/anchors/{id}/backlinks", get(anchor_backlinks))
         .route("/api/notes/sentences/{page_id}/{block_id}/versions", get(sentence_versions))
@@ -198,6 +203,18 @@ async fn get_asset(State(db): State<Db>, Path(name): Path<String>) -> Response {
 
 async fn anchor_stats(State(db): State<Db>) -> Json<ApiResponse<Vec<AnchorStat>>> {
     reply(db.notes_anchor_stats().await)
+}
+
+async fn import_legacy(State(db): State<Db>, Json(body): Json<ImportLegacyRequest>) -> Json<ApiResponse<ImportLegacyReport>> {
+    reply(db.notes_import_legacy(body).await)
+}
+
+async fn record_practice(State(db): State<Db>, Json(body): Json<RecordPracticeRequest>) -> Json<ApiResponse<i64>> {
+    reply(db.notes_record_practice(body).await)
+}
+
+async fn anchor_context_links(State(db): State<Db>) -> Json<ApiResponse<Vec<AnchorContextLink>>> {
+    reply(db.notes_anchor_context_links().await)
 }
 
 async fn anchor_sentences(State(db): State<Db>, Path(id): Path<String>) -> Json<ApiResponse<Vec<AnchorSentence>>> {

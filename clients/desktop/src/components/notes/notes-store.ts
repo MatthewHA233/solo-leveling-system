@@ -85,3 +85,12 @@ export function useAnchorSentenceInfo(blockId: string): { pageId: string; info: 
   const snap = useSyncExternalStore(subscribeSentences, () => sentenceSnapshot)
   return { pageId: snap.pageId, info: snap.byBlock.get(blockId) }
 }
+
+// ── 从原文里去掉了一个锚点词的标记：这个锚点在这一页上已经没有别处了 ──
+//   NotesView 接到以后去查别的页还有没有用它；哪儿都没有了，就问一句要不要把这个锚点也清掉。
+export const NOTES_ANCHOR_UNUSED_EVENT = 'solevup:notes-anchor-unused'
+
+/** quiet = 这是「改挂到别的锚点」带出来的：默认建出来、里面什么都没有的老锚点直接收掉，不用问 */
+export function announceAnchorUnused(anchorId: string, pageId: string, quiet = false): void {
+  window.dispatchEvent(new CustomEvent(NOTES_ANCHOR_UNUSED_EVENT, { detail: { anchorId, pageId, quiet } }))
+}

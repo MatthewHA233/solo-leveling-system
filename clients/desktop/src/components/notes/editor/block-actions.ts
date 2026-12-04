@@ -7,6 +7,8 @@ export interface NoteBlockActions {
   readonly duplicate: (blockIds: readonly string[]) => void
   readonly turnIntoPage: (blockId: string) => void
   readonly openMoveTo: (blockIds: readonly string[]) => void
+  /** 把选中的词原地标成锚点（Ctrl+Shift+R）：已经有同名的锚点就用它，没有就新建 */
+  readonly makeAnchorFromSelection?: () => void
 }
 
 export const NoteBlockActionsContext = createContext<NoteBlockActions | null>(null)

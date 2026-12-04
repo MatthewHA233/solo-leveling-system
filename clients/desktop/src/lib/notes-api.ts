@@ -8,10 +8,10 @@ import { API_BASE } from './local-api'
 
 /** 页面的种类：普通页 / 锚点页（标题就是那个词）/ 单独写的想法卡片 / 语境页（从某个来源生成） */
 /**
- * group = 锚点目录里的结点（最上面一层是领域）：只用来归拢锚点，不能被 # 引用
+  * 没有「结点」这个种类：归拢别的锚点的就是一个锚点，顶层的锚点就是领域
  * alias = 锚点的分身：目录里的一格，指向某个锚点，让它能同时出现在几个领域里
  */
-export type NotePageKind = 'page' | 'anchor' | 'thought' | 'context' | 'group' | 'alias'
+export type NotePageKind = 'page' | 'anchor' | 'thought' | 'context' | 'alias'
 
 export interface NotePageMeta {
   readonly id: string
@@ -39,6 +39,10 @@ export interface NotePage extends NotePageMeta {
   readonly sourceId: string | null
   /** 单独写的想法卡片关联到的语境页；没关联是 null */
   readonly contextPageId: string | null
+  /** 标成「自己写的文章」的时刻；没标是 null */
+  readonly authoredAt: string | null
+  /** 文章的梗概（模型写的） */
+  readonly summary: string
 }
 
 export interface NoteSearchHit extends NotePageMeta {
@@ -64,6 +68,9 @@ export interface NotePagePatch {
   readonly fullWidth?: boolean
   /** 想法卡片关联到哪个语境页；'' = 取消关联 */
   readonly contextPageId?: string
+  /** 标成 / 取消「自己写的文章」（只有普通页面可以） */
+  readonly authored?: boolean
+  readonly summary?: string
 }
 
 /** 一个锚点被引用了几处、里面有几条写了字的锚点句 */
@@ -108,15 +115,22 @@ export interface Backlink {
   readonly thoughtText: string
   readonly thoughtQuote: string
   readonly createdAt: string
+  /** 原文里实际被标的那几个字（可以和锚点的名字不一样）；老的行内引用是 '' */
+  readonly word: string
 }
 
 /** 一张想法卡片。inline = 插在某一页里的批注；page = 单独写的 */
 export interface ThoughtCard {
   readonly id: string
-  readonly origin: 'inline' | 'page'
+  /** inline 批注 / page 单独写的 / article 标成自己写的文章的页面（text 是梗概） */
+  readonly origin: 'inline' | 'page' | 'article'
+  /** 文章的标题；别的两种是 '' */
+  readonly title: string
   readonly text: string
   /** 涂上的原文（只有批注有） */
   readonly quote: string
+  /** 批注所在的那一段原文（去掉批注自己的话）；没涂过原文的批注靠它知道是对着哪里说的 */
+  readonly around: string
   /** 它在哪一页：批注 = 所在的语境页；单独写的 = 它自己 */
   readonly pageId: string
   /** 批注文字所在的块（跳回原处用；单独写的是 ''） */
@@ -177,6 +191,8 @@ interface RawPage extends RawMeta {
   source_kind?: string | null
   source_id?: string | null
   context_page_id?: string | null
+  authored_at?: string | null
+  summary?: string
 }
 
 interface RawHit extends RawMeta {
@@ -245,6 +261,8 @@ export async function fetchNotePage(id: string): Promise<NotePage> {
     sourceKind: r.source_kind ?? null,
     sourceId: r.source_id ?? null,
     contextPageId: r.context_page_id ?? null,
+    authoredAt: r.authored_at ?? null,
+    summary: r.summary ?? '',
   }
 }
 
@@ -266,6 +284,8 @@ export function notePatchBody(patch: NotePagePatch): Record<string, unknown> {
     favorite: patch.favorite,
     full_width: patch.fullWidth,
     context_page_id: patch.contextPageId,
+    authored: patch.authored,
+    summary: patch.summary,
   }
 }
 
@@ -332,6 +352,37 @@ export async function fetchAnchorStats(): Promise<AnchorStat[]> {
   return rows.map((r) => ({ anchorId: r.anchor_id, refs: r.refs, sentences: r.sentences }))
 }
 
+/** 每个锚点连着哪些语境（那一页的正文里有指到它的 # 引用）：锚点 id → 页面 id，最近动过的页面在前 */
+export async function fetchAnchorContexts(): Promise<Map<string, string[]>> {
+  const rows = await call<{ anchor_id: string; page_id: string }[]>(`${NOTES}/anchor-contexts`)
+  const out = new Map<string, string[]>()
+  for (const r of rows) out.set(r.anchor_id, [...(out.get(r.anchor_id) ?? []), r.page_id])
+  return out
+}
+
+/**
+ * 记一次练习，只记过程、不改正文。
+ *   recall：又遇到一个写过句子的锚点，先凭记忆说的那一遍。结果：same 还是旧的那句 / revised 改成刚说的 / new 另算一句 / skipped 没说直接看了
+ *   challenge：答 AI 出的一道题。结果：revised 回头改了句子 / kept 不改 / dismissed 这题不好
+ */
+export interface PracticeRecord {
+  readonly kind: 'recall' | 'challenge'
+  readonly anchorId: string
+  readonly sentenceId?: string
+  readonly pageId?: string
+  readonly blockId?: string
+  readonly prompt?: string
+  readonly attempt?: string
+  readonly outcome: 'same' | 'revised' | 'new' | 'skipped' | 'kept' | 'dismissed'
+}
+
+export async function recordPractice(r: PracticeRecord): Promise<void> {
+  await call<number>(`${NOTES}/practice`, jsonInit('POST', {
+    kind: r.kind, anchor_id: r.anchorId, sentence_id: r.sentenceId ?? '', page_id: r.pageId ?? '', block_id: r.blockId ?? '',
+    prompt: r.prompt ?? '', attempt: r.attempt ?? '', outcome: r.outcome,
+  }))
+}
+
 export async function fetchAnchorSentences(anchorId: string): Promise<AnchorSentence[]> {
   const rows = await call<{
     block_id: string; text: string; category: string; version: number; refs: number; created_at: string; updated_at: string
@@ -345,12 +396,13 @@ export async function fetchAnchorSentences(anchorId: string): Promise<AnchorSent
 export async function fetchAnchorBacklinks(anchorId: string): Promise<Backlink[]> {
   const rows = await call<{
     page_id: string; page_title: string; page_icon: string | null; page_kind: string; block_id: string; block_text: string
-    sentence_id: string; thought_id: string; thought_text: string; thought_quote: string; created_at: string
+    sentence_id: string; thought_id: string; thought_text: string; thought_quote: string; created_at: string; word?: string
   }[]>(`${NOTES}/anchors/${encodeURIComponent(anchorId)}/backlinks`)
   return rows.map((r) => ({
     pageId: r.page_id, pageTitle: r.page_title, pageIcon: r.page_icon, pageKind: r.page_kind,
     blockId: r.block_id, blockText: r.block_text, sentenceId: r.sentence_id,
     thoughtId: r.thought_id, thoughtText: r.thought_text, thoughtQuote: r.thought_quote, createdAt: r.created_at,
+    word: r.word ?? '',
   }))
 }
 
@@ -364,8 +416,10 @@ export async function fetchSentenceVersions(pageId: string, blockId: string): Pr
 // ── 想法卡片 ──
 
 interface RawThought {
+  around?: string
   id: string
   origin: string
+  title?: string
   text: string
   quote: string
   page_id: string
@@ -387,9 +441,11 @@ export async function fetchThoughts(opts: { before?: string; limit?: number } = 
   const rows = await call<RawThought[]>(`${NOTES}/thoughts?${qs.toString()}`)
   return rows.map((r) => ({
     id: r.id,
-    origin: r.origin === 'inline' ? 'inline' : 'page',
+    origin: r.origin === 'inline' ? 'inline' : r.origin === 'article' ? 'article' : 'page',
+    title: r.title ?? '',
     text: r.text,
     quote: r.quote,
+    around: r.around ?? '',
     pageId: r.page_id,
     blockId: r.block_id,
     contextPageId: r.context_page_id,

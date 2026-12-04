@@ -7,7 +7,8 @@
 //   附件（图片 / 文件）落在 数据目录/notes/assets/，正文里只存 note-asset://{文件名}，API 端口换了也不断链。
 //   kind 列分页面的种类：page 普通页 / anchor 锚点页（标题就是那个词，里面是一条条锚点句）/
 //     thought 单独写的想法卡片 / context 语境页（从某个来源生成，比如一个转录过的视频）/
-//     group 锚点目录里的结点（最上面一层就是领域）：只用来把锚点归到一起，不能被 # 引用 /
+//     （以前还有一种 group「结点」，只用来归拢锚点。现在没有了：归拢别的锚点的就是一个锚点，
+//       顶层的锚点就是领域。老数据里的 group 启动时转成 anchor。）
 //     alias 锚点的分身：目录里的一格，指向某个锚点（source_id 存它的 id），让同一个锚点能出现在几个领域里；
 //       它没有自己的标题和正文，点它就是打开那个锚点。锚点彻底删掉时分身跟着删。
 //   每次存正文，顺手把块、# 引用、批注、锚点句各版对进索引表（见 notes_index.rs）。
@@ -19,7 +20,7 @@ use std::path::PathBuf;
 use uuid::Uuid;
 
 use crate::db::Database;
-use crate::notes_index::{self as index, AnchorSentence, AnchorStat, Backlink, ContextPage, SentenceVersion, ThoughtCard, ThoughtDay};
+use crate::notes_index::{self as index, AnchorContextLink, AnchorSentence, AnchorStat, Backlink, ContextPage, SentenceVersion, ThoughtCard, ThoughtDay};
 
 /// 单个附件上限（图片 / 文件），和 HTTP 层的请求体上限一致
 pub const NOTE_ASSET_MAX_BYTES: usize = 50 * 1024 * 1024;
@@ -28,7 +29,7 @@ const SEARCH_LIMIT: i64 = 50;
 const SNIPPET_RADIUS: usize = 36;
 const ASSET_SCHEME: &str = "note-asset://";
 /// 新建页面时能选的种类（context 只由「打开某个语境」生成，不在这里）
-const CREATABLE_KINDS: [&str; 5] = ["page", "anchor", "thought", "group", "alias"];
+const CREATABLE_KINDS: [&str; 4] = ["page", "anchor", "thought", "alias"];
 const KIND_ALIAS: &str = "alias";
 /// 分身的 source_kind
 const ALIAS_SOURCE: &str = "anchor";
@@ -77,6 +78,10 @@ pub struct NotePage {
     pub source_id: Option<String>,
     /// 单独写的想法卡片关联到的语境页；没关联是空
     pub context_page_id: Option<String>,
+    /// 标成「自己写的文章」的时刻；没标是空
+    pub authored_at: Option<String>,
+    /// 文章的梗概（模型写的，显示在想法卡片里）
+    pub summary: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -102,7 +107,7 @@ pub struct CreateNotePageRequest {
     pub parent_id: Option<String>,
     pub title: Option<String>,
     pub icon: Option<String>,
-    /// page（默认）/ anchor / thought / group / alias
+    /// page（默认）/ anchor / thought / alias
     pub kind: Option<String>,
     /// kind = alias 时必填：是哪个锚点的分身
     pub alias_of: Option<String>,
@@ -112,6 +117,106 @@ pub struct CreateNotePageRequest {
 pub struct CreateThoughtRequest {
     pub text: String,
 }
+
+/// 记一次练习：又遇到一个写过句子的锚点时先凭记忆说的那一遍（recall），或者答 AI 出的一道题（challenge）。
+/// 只记过程，不改任何正文；以后想回头看「再遇到时说得怎么样」，数据在这里。
+#[derive(Debug, Deserialize)]
+pub struct RecordPracticeRequest {
+    /// recall / challenge
+    pub kind: String,
+    pub anchor_id: String,
+    /// 对着哪一句（没有就空）
+    #[serde(default)]
+    pub sentence_id: String,
+    /// 在哪一页、哪一段遇到的
+    #[serde(default)]
+    pub page_id: String,
+    #[serde(default)]
+    pub block_id: String,
+    /// AI 出的题（recall 没有）
+    #[serde(default)]
+    pub prompt: String,
+    /// 你当时说的话
+    #[serde(default)]
+    pub attempt: String,
+    /// recall：same 还是旧的那句 / revised 改成刚说的 / new 另算一句 / skipped 没说直接看了
+    /// challenge：revised 回头改了句子 / kept 不改 / dismissed 这题不好
+    pub outcome: String,
+}
+
+// ── 旧数据迁进笔记（一次性的；旧的想法卡、锚点句迁完、旧表清掉以后，这一段连同端点一起删）──
+//   正常的新建 / 保存接口会给新的 id、记当下的时间。迁旧数据要的是：卡和句子带着原来的 id 和原来的时间进来。
+//   所以单开一个口子：照传来的 id 和时间建页，照传来的正文换页，最后把指定的批注、指定的块的时间改回原来的。
+//   整批在一个事务里，已经有的页（同 id）跳过，所以重复跑不会建出两份。
+
+#[derive(Debug, Deserialize)]
+pub struct ImportPage {
+    pub id: String,
+    pub parent_id: Option<String>,
+    /// 只收 anchor / thought
+    pub kind: String,
+    #[serde(default)]
+    pub title: String,
+    pub content: serde_json::Value,
+    #[serde(default)]
+    pub content_text: String,
+    /// 本地时间 2026-06-11 13:31:00
+    pub created_at: String,
+    /// 想法卡片关联到哪个语境页
+    pub context_page_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ImportPatch {
+    pub page_id: String,
+    pub content: serde_json::Value,
+    #[serde(default)]
+    pub content_text: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ImportThoughtStamp {
+    pub id: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ImportBlockStamp {
+    pub page_id: String,
+    pub block_id: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct ImportLegacyRequest {
+    #[serde(default)]
+    pub pages: Vec<ImportPage>,
+    #[serde(default)]
+    pub patches: Vec<ImportPatch>,
+    #[serde(default)]
+    pub thought_stamps: Vec<ImportThoughtStamp>,
+    #[serde(default)]
+    pub block_stamps: Vec<ImportBlockStamp>,
+}
+
+#[derive(Debug, Serialize, Default)]
+pub struct ImportLegacyReport {
+    pub pages_created: usize,
+    pub pages_skipped: usize,
+    pub pages_patched: usize,
+    pub thoughts_stamped: usize,
+    pub blocks_stamped: usize,
+}
+
+const IMPORT_KINDS: [&str; 2] = ["anchor", "thought"];
+
+fn is_local_stamp(s: &str) -> bool {
+    chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").is_ok()
+}
+
+const PRACTICE_KINDS: [&str; 2] = ["recall", "challenge"];
+const PRACTICE_OUTCOMES: [&str; 6] = ["same", "revised", "new", "skipped", "kept", "dismissed"];
+const PRACTICE_TEXT_MAX_CHARS: usize = 4000;
 
 /// 打开某个语境：这个来源已经有页面就用它，没有就照传来的标题和正文建一页
 #[derive(Debug, Deserialize)]
@@ -123,6 +228,9 @@ pub struct EnsureContextRequest {
     pub content: Option<serde_json::Value>,
     pub content_text: Option<String>,
 }
+
+/// 文章梗概最多存多少字
+const SUMMARY_MAX_CHARS: usize = 600;
 
 /// 只改传了的字段；icon / cover 传空串 = 去掉
 #[derive(Debug, Deserialize, Default)]
@@ -136,6 +244,9 @@ pub struct UpdateNotePageRequest {
     pub full_width: Option<bool>,
     /// 想法卡片关联到哪个语境页；传空串 = 取消关联
     pub context_page_id: Option<String>,
+    /// 标成 / 取消「自己写的文章」（只有普通页面可以标）
+    pub authored: Option<bool>,
+    pub summary: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -178,8 +289,28 @@ pub(crate) fn init_note_tables(conn: &Connection) -> Result<(), String> {
             created_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_note_assets_page ON note_assets(page_id);
+
+        CREATE TABLE IF NOT EXISTS note_practice (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL,
+            anchor_id TEXT NOT NULL,
+            sentence_id TEXT NOT NULL DEFAULT '',
+            page_id TEXT NOT NULL DEFAULT '',
+            block_id TEXT NOT NULL DEFAULT '',
+            prompt TEXT NOT NULL DEFAULT '',
+            attempt TEXT NOT NULL DEFAULT '',
+            outcome TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_note_practice_anchor ON note_practice(anchor_id, created_at);
     "#).map_err(|e| format!("创建笔记表失败: {}", e))?;
     index::init_index_tables(conn)?;
+    // 「结点」这个种类没有了：老的结点就是一个空着的锚点，原地改种类，别的都不动
+    match conn.execute("UPDATE note_pages SET kind = 'anchor' WHERE kind = 'group'", []) {
+        Ok(0) => {}
+        Ok(n) => log::info!("[Notes] {} 个老结点转成了锚点", n),
+        Err(e) => log::warn!("[Notes] 老结点转锚点失败: {}", e),
+    }
     // 正文和块索引对不上的页面（刚升级 / 旧版本的应用改过正文）重新对一遍；对不成不挡启动
     match index::reindex_stale_pages(conn, &now_string()) {
         Ok(0) => {}
@@ -476,7 +607,7 @@ impl Database {
     pub async fn notes_get_page(&self, id: &str) -> Result<Option<NotePage>, String> {
         let conn = self.conn.lock().await;
         conn.query_row(
-            &format!("SELECT {PAGE_META_COLUMNS}, cover, full_width, content, source_kind, source_id, context_page_id FROM note_pages WHERE id = ?"),
+            &format!("SELECT {PAGE_META_COLUMNS}, cover, full_width, content, source_kind, source_id, context_page_id, authored_at, summary FROM note_pages WHERE id = ?"),
             params![id],
             |row| {
                 let meta = map_meta(row)?;
@@ -489,6 +620,8 @@ impl Database {
                     source_kind: row.get(14)?,
                     source_id: row.get(15)?,
                     context_page_id: row.get(16)?,
+                    authored_at: row.get(17)?,
+                    summary: row.get::<_, Option<String>>(18)?.unwrap_or_default(),
                 })
             },
         ).optional().map_err(|e| e.to_string())
@@ -626,6 +759,24 @@ impl Database {
         if let Some(full) = req.full_width {
             sets.push("full_width = ?");
             vals.push(Value::Integer(full as i64));
+        }
+        if let Some(on) = req.authored {
+            if on {
+                let kind: String = tx.query_row("SELECT kind FROM note_pages WHERE id = ?", params![id], |row| row.get(0))
+                    .map_err(|e| e.to_string())?;
+                if kind != "page" {
+                    return Err("只有普通页面可以标成自己写的文章".to_string());
+                }
+                // 已经标过的不改时刻：它在想法卡片里的位置不动
+                sets.push("authored_at = COALESCE(authored_at, ?)");
+                vals.push(Value::Text(now.clone()));
+            } else {
+                sets.push("authored_at = NULL");
+            }
+        }
+        if let Some(summary) = req.summary.as_deref() {
+            sets.push("summary = ?");
+            vals.push(Value::Text(summary.trim().chars().take(SUMMARY_MAX_CHARS).collect()));
         }
         if sets.is_empty() {
             return Ok(());
@@ -800,9 +951,119 @@ impl Database {
 
     // ── 锚点 / 想法卡片 / 语境（数据在 notes_index.rs 的索引表里）──
 
+    pub async fn notes_import_legacy(&self, req: ImportLegacyRequest) -> Result<ImportLegacyReport, String> {
+        let err = |e: rusqlite::Error| e.to_string();
+        let conn = self.conn.lock().await;
+        let tx = conn.unchecked_transaction().map_err(err)?;
+        let mut report = ImportLegacyReport::default();
+        for page in req.pages {
+            let id = page.id.trim();
+            if id.is_empty() || !IMPORT_KINDS.contains(&page.kind.as_str()) {
+                return Err(format!("导入的页不对：{} / {}", id, page.kind));
+            }
+            if !is_local_stamp(&page.created_at) {
+                return Err(format!("时间格式不对：{}", page.created_at));
+            }
+            if get_meta(&tx, id)?.is_some() {
+                report.pages_skipped += 1;
+                continue;
+            }
+            if let Some(parent) = page.parent_id.as_deref() {
+                require_live(&tx, parent).map_err(|e| format!("父页面不可用（{}）：{}", parent, e))?;
+            }
+            let mut content = page.content;
+            if !content.is_array() {
+                return Err("正文必须是块数组".to_string());
+            }
+            tx.execute(
+                "INSERT INTO note_pages (id, parent_id, kind, title, sort_order, created_at, updated_at, context_page_id)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                params![id, &page.parent_id, &page.kind, clamp_title(&page.title),
+                    next_sort_order(&tx, page.parent_id.as_deref()), &page.created_at, &page.created_at, &page.context_page_id],
+            ).map_err(err)?;
+            index::sync_page_index(&tx, id, &mut content, &page.created_at)?;
+            let raw = content.to_string();
+            tx.execute(
+                "UPDATE note_pages SET content = ?, content_text = ?, blocks_stamp = ? WHERE id = ?",
+                params![&raw, &page.content_text, index::content_stamp(&raw), id],
+            ).map_err(err)?;
+            report.pages_created += 1;
+        }
+        let now = now_string();
+        for patch in req.patches {
+            let id = patch.page_id.trim();
+            require_live(&tx, id).map_err(|e| format!("要换正文的页不可用（{}）：{}", id, e))?;
+            let mut content = patch.content;
+            if !content.is_array() {
+                return Err("正文必须是块数组".to_string());
+            }
+            index::sync_page_index(&tx, id, &mut content, &now)?;
+            let raw = content.to_string();
+            tx.execute(
+                "UPDATE note_pages SET content = ?, content_text = ?, blocks_stamp = ?, updated_at = ? WHERE id = ?",
+                params![&raw, &patch.content_text, index::content_stamp(&raw), &now, id],
+            ).map_err(err)?;
+            report.pages_patched += 1;
+        }
+        for stamp in req.thought_stamps {
+            if !is_local_stamp(&stamp.created_at) {
+                return Err(format!("时间格式不对：{}", stamp.created_at));
+            }
+            report.thoughts_stamped += tx.execute(
+                "UPDATE note_thoughts SET created_at = ?1, updated_at = ?1 WHERE id = ?2",
+                params![&stamp.created_at, &stamp.id],
+            ).map_err(err)?;
+        }
+        for stamp in req.block_stamps {
+            if !is_local_stamp(&stamp.created_at) {
+                return Err(format!("时间格式不对：{}", stamp.created_at));
+            }
+            let n = tx.execute(
+                "UPDATE note_blocks SET created_at = ?1, updated_at = ?1 WHERE page_id = ?2 AND id = ?3",
+                params![&stamp.created_at, &stamp.page_id, &stamp.block_id],
+            ).map_err(err)?;
+            tx.execute(
+                "UPDATE note_sentence_versions SET created_at = ?1, updated_at = ?1 WHERE page_id = ?2 AND block_id = ?3",
+                params![&stamp.created_at, &stamp.page_id, &stamp.block_id],
+            ).map_err(err)?;
+            report.blocks_stamped += n;
+        }
+        tx.commit().map_err(err)?;
+        Ok(report)
+    }
+
+    pub async fn notes_record_practice(&self, req: RecordPracticeRequest) -> Result<i64, String> {
+        let kind = req.kind.trim();
+        let outcome = req.outcome.trim();
+        if !PRACTICE_KINDS.contains(&kind) {
+            return Err(format!("不认识的练习种类：{}", kind));
+        }
+        if !PRACTICE_OUTCOMES.contains(&outcome) {
+            return Err(format!("不认识的练习结果：{}", outcome));
+        }
+        let clip = |s: &str| s.trim().chars().take(PRACTICE_TEXT_MAX_CHARS).collect::<String>();
+        let conn = self.conn.lock().await;
+        let anchor = require_live(&conn, req.anchor_id.trim()).map_err(|e| format!("锚点不可用：{}", e))?;
+        if anchor.kind != "anchor" {
+            return Err("只有锚点能记练习".to_string());
+        }
+        conn.execute(
+            "INSERT INTO note_practice (kind, anchor_id, sentence_id, page_id, block_id, prompt, attempt, outcome, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![kind, anchor.id, req.sentence_id.trim(), req.page_id.trim(), req.block_id.trim(),
+                clip(&req.prompt), clip(&req.attempt), outcome, now_string()],
+        ).map_err(|e| format!("记练习失败: {}", e))?;
+        Ok(conn.last_insert_rowid())
+    }
+
     pub async fn notes_anchor_stats(&self) -> Result<Vec<AnchorStat>, String> {
         let conn = self.conn.lock().await;
         index::anchor_stats(&conn)
+    }
+
+    pub async fn notes_anchor_context_links(&self) -> Result<Vec<AnchorContextLink>, String> {
+        let conn = self.conn.lock().await;
+        index::anchor_context_links(&conn)
     }
 
     pub async fn notes_anchor_sentences(&self, anchor_id: &str) -> Result<Vec<AnchorSentence>, String> {

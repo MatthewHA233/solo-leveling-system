@@ -1,11 +1,12 @@
 // 锚点页正文下面的「引用」：别的页面里哪些地方指向了这个锚点，按来源页面分组。
 //   引用在批注里：列你的批注和它涂上的那片原文；不在批注里：列那一块的文字。点一条跳回原处。
 
+import AnchorWordText from './AnchorWordText'
 import { useEffect, useMemo, useState } from 'react'
 import { FileText } from 'lucide-react'
 import { fetchAnchorBacklinks, type AnchorSentence, type Backlink } from '../../lib/notes-api'
-import { formatNoteTime, pageTitle } from './note-model'
-import { NOTES_INDEX_CHANGED_EVENT, openNotePage } from './notes-store'
+import { formatNoteTime, pageTitle, clipAround } from './note-model'
+import { NOTES_INDEX_CHANGED_EVENT, openNotePage, useNotePagesMap } from './notes-store'
 
 /** 不在批注里的引用，那一块的文字最多显示多少字 */
 const BLOCK_TEXT_MAX = 220
@@ -73,6 +74,8 @@ export default function AnchorBacklinks({ anchorId, refreshKey, sentences }: {
     return out
   }, [links])
 
+  // 引用的原文里，这个锚点的词照正文里的样子高亮
+  const word = pageTitle(useNotePagesMap().get(anchorId))
   const sentenceText = useMemo(() => new Map(sentences.map((s) => [s.blockId, s.text])), [sentences])
 
   return (
@@ -84,7 +87,7 @@ export default function AnchorBacklinks({ anchorId, refreshKey, sentences }: {
       </div>
       {error && <div className="nt-float-error">{error}</div>}
       {links && links.length === 0 && (
-        <div className="nt-backlinks-empty">还没有地方引用这个锚点。在别的页面里打 # 就能引用它。</div>
+        <div className="nt-backlinks-empty">还没有地方用到这个锚点。在别的页面里选中这个词按 Ctrl+Shift+R，或者写的时候打 【【。</div>
       )}
       {groups.map((g) => (
         <div key={g.pageId} className="nt-bl-group">
@@ -108,7 +111,7 @@ export default function AnchorBacklinks({ anchorId, refreshKey, sentences }: {
                     <span className="nt-bl-thought">{it.thoughtText}</span>
                   </>
                 ) : (
-                  <span className="nt-bl-text">{clip(it.blockText, BLOCK_TEXT_MAX)}</span>
+                  <span className="nt-bl-text"><AnchorWordText text={clipAround(it.blockText, it.word || word, BLOCK_TEXT_MAX)} word={it.word || word} /></span>
                 )}
                 <span className="nt-bl-meta">
                   {it.sentenceId && <span className="nt-bl-pin">点到：{pinned ? clip(pinned, SENTENCE_HINT_MAX) : '一条已不在的句子'}</span>}

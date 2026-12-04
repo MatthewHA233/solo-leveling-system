@@ -7,7 +7,7 @@
 // ══════════════════════════════════════════════
 
 import { Component, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { ChevronRight, FileText, Hash, ImagePlus, Link2, Maximize2, MoreHorizontal, Plus, RotateCcw, Smile, Star, Trash2, Unlink, Upload, X } from 'lucide-react'
+import { ChevronRight, FileText, Hash, ImagePlus, Link2, Maximize2, MoreHorizontal, PanelRightClose, PanelRightOpen, PenLine, Plus, RotateCcw, Smile, Star, Trash2, Unlink, Upload, X } from 'lucide-react'
 import { fetchContextFeed } from '../../lib/local-api'
 import {
   fetchAnchorSentences, fetchNotePage, updateNotePage, uploadNoteAsset,
@@ -23,6 +23,10 @@ import MoveToPicker from './MoveToPicker'
 import { ancestorsOf, blocksToText, formatNoteTime, pageTitle } from './note-model'
 import { announceIndexChanged, NOTES_TRANSCRIPT_SEEK_EVENT, openNotePage, publishAnchorSentences, useNotePagesMap } from './notes-store'
 import { COVER_PRESETS, coverBackground } from './note-visuals'
+import { AnchorMark } from './editor/anchor-mark'
+import NoteSideColumn from './NoteSideColumn'
+import { refreshArticleSummary } from './article-summary'
+import { insertThought } from './editor/thought-marks'
 import { CONTEXTS_VIEW, THOUGHTS_VIEW } from './NoteSidebar'
 import PopMenu from './PopMenu'
 import type { NoteTree } from './use-note-tree'
@@ -51,14 +55,31 @@ export interface NotePageViewProps {
   readonly onRevealChildren: (id: string) => void
   /** 打开后跳到这一块（从引用、想法卡片点回原处）；tick 每次请求都变，同一块再点一次也会再跳 */
   readonly focus: { readonly blockId: string; readonly tick: number } | null
+  /** 嵌在别处（想法卡片总览里的一张卡）：只留正文，没有顶条、封面、标题、右边那一栏；锚点句照旧在悬浮面板里 */
+  readonly embedded?: boolean
+  /** 嵌着的时候，正文读出来之前先显示的字 */
+  readonly placeholder?: string
 }
 
-export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash, onRevealChildren, focus }: NotePageViewProps) {
+const SIDE_OPEN_KEY = 'slu.notes.sideOpen'
+
+export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash, onRevealChildren, focus, embedded = false, placeholder }: NotePageViewProps) {
   const [page, setPage] = useState<NotePage | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [title, setTitle] = useState('')
   const [cover, setCover] = useState<string | null>(null)
   const [fullWidth, setFullWidth] = useState(false)
+  // 这一页是不是标成了「自己写的文章」（标了就出现在想法卡片里：标题 + 梗概）
+  const [authored, setAuthored] = useState(false)
+  const [sideEditor, setSideEditor] = useState<NoteEditorInstance | null>(null)
+  // 右边你的那一栏开没开：记在这台电脑上，所有页面共用一个开关
+  const [sideOpen, setSideOpen] = useState(() => {
+    try { return localStorage.getItem(SIDE_OPEN_KEY) !== '0' } catch { return true }
+  })
+  const toggleSide = () => setSideOpen((cur) => {
+    try { localStorage.setItem(SIDE_OPEN_KEY, cur ? '0' : '1') } catch { /* 记不住就算了，这次照样切 */ }
+    return !cur
+  })
   const [saveState, setSaveState] = useState<SaveState>('saved')
   const [contextId, setContextId] = useState<string | null>(null)
   const [sentences, setSentences] = useState<readonly AnchorSentence[]>([])
@@ -81,6 +102,7 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
         setTitle(p.title)
         setCover(p.cover)
         setFullWidth(p.fullWidth)
+        setAuthored(p.authoredAt != null)
         setContextId(p.contextPageId)
       })
       .catch((e: unknown) => { if (alive) setLoadError(e instanceof Error ? e.message : String(e)) })
@@ -153,6 +175,8 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
   const onEditorReady = useCallback((ed: NoteEditorInstance | null) => {
     // 卸载时不清空：最后一次保存要读它（layout 清理比编辑器自己的清理早）
     if (ed) editorRef.current = ed
+    // 右侧栏要跟着编辑器活：编辑器没了它也该放手，所以这里另记一份会清空的
+    setSideEditor(ed)
   }, [])
 
   const changeTitle = (v: string) => {
@@ -189,6 +213,19 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
     const next = !fullWidth
     setFullWidth(next)
     saveField({ fullWidth: next })
+  }
+
+  const toggleAuthored = () => {
+    const next = !authored
+    setAuthored(next)
+    // 先把正文写进去，再标、再让模型照最新的正文写梗概
+    void flush()
+      .then(() => updateNotePage(pageId, { authored: next }))
+      .then(() => {
+        announceIndexChanged()
+        return next ? refreshArticleSummary(pageId) : ''
+      })
+      .catch((e: unknown) => tree.reportError(`文章梗概没写成：${e instanceof Error ? e.message : String(e)}`))
   }
 
   const createChildPage = useCallback(async (init?: { title?: string; icon?: string }) => {
@@ -304,6 +341,7 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
     return <div className="nt-page-empty">这一页打不开：{loadError}</div>
   }
   if (!page) {
+    if (embedded) return <div className="nt-card-text">{placeholder ?? ''}</div>
     return <div className="nt-page-empty">正在打开…</div>
   }
 
@@ -318,23 +356,33 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
       : kind === 'thought' ? { id: THOUGHTS_VIEW, icon: null, title: '想法卡片' }
         : null
   const coverBg = coverBackground(cover)
+  // 右边你的那一栏：锚点页自己就是句子的家，不需要；别的页都可以开
+  const sideAvailable = kind !== 'anchor'
+  const sideShown = sideAvailable && !embedded && sideOpen
 
   return (
-    <div className="nt-page">
-      <PageTopBar
+    <div className="nt-page" data-embedded={embedded ? '1' : undefined}>
+      {!embedded && <PageTopBar
         crumbs={[...(homeCrumb ? [homeCrumb] : []), ...crumbs.map((c) => ({ id: c.id, icon: c.icon, title: pageTitle(c) }))]}
         current={{ icon, title: pageTitle({ title }) }}
         saveState={trashed ? null : saveState}
         editedAt={live?.updatedAt ?? page.updatedAt}
         favorite={favorite}
+        authorable={kind === 'page'}
+        authored={authored}
+        onToggleAuthored={toggleAuthored}
         fullWidth={fullWidth}
         trashed={trashed}
         onRetrySave={() => { contentDirtyRef.current = true; void flush() }}
         onToggleFavorite={() => { void tree.setFavorite(pageId, !favorite) }}
+        sideAvailable={sideAvailable}
+        sideOpen={sideOpen}
+        onToggleSide={toggleSide}
+        onInsertIntent={() => { const ed = editorRef.current; if (ed) insertThought(ed.prosemirrorView) }}
         onToggleFullWidth={toggleFullWidth}
         // 先把最后的改动写进去再删，不然删完再写会被后端拒（回收站里的页不能改）
         onTrash={() => { void flush().then(() => onTrash(pageId)) }}
-      />
+      />}
 
       {trashed && (
         <div className="nt-trash-banner">
@@ -350,16 +398,16 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
         </div>
       )}
 
-      <div className="nt-page-scroll" ref={scrollRef}>
+      <div className="nt-page-scroll" ref={scrollRef} data-side={sideShown ? '1' : undefined}>
         {flash && (
           <div key={flash.tick} className="nt-flash" aria-hidden
             style={{ top: flash.top, left: flash.left, width: flash.width, height: flash.height }} />
         )}
-        {coverBg && (
+        {coverBg && !embedded && (
           <CoverBand background={coverBg} readOnly={trashed} pageId={pageId} onChange={changeCover} />
         )}
         <div className="nt-page-column" data-full={fullWidth ? '1' : undefined}>
-          <PageHeading
+          {!embedded && <PageHeading
             pageId={pageId}
             icon={icon}
             hasCover={coverBg != null}
@@ -370,8 +418,8 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
             onTitle={changeTitle}
             onTitleEnter={focusEditorStart}
             kind={kind}
-          />
-          {kind === 'thought' && (
+          />}
+          {kind === 'thought' && !embedded && (
             <ThoughtContextRow pageId={pageId} contextId={contextId} readOnly={trashed} onLink={linkContext} />
           )}
           {kind === 'context' && sourceId && (
@@ -392,8 +440,12 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
               onCreateChildPage={createChildPage}
               onCreateAnchor={createAnchor}
               onError={tree.reportError}
+              sideOpen={sideShown}
             />
           </EditorBoundary>
+          {sideShown && (
+            <NoteSideColumn editor={sideEditor} pageId={pageId} scrollRef={scrollRef} readOnly={trashed} onError={tree.reportError} onCreateAnchor={createAnchor} />
+          )}
           {kind === 'anchor' && (
             <>
               {!trashed && (
@@ -424,10 +476,18 @@ function PageTopBar(props: {
   readonly saveState: SaveState | null
   readonly editedAt: string
   readonly favorite: boolean
+  /** 能不能标成自己写的文章（只有普通页面） */
+  readonly authorable: boolean
+  readonly authored: boolean
+  readonly onToggleAuthored: () => void
   readonly fullWidth: boolean
   readonly trashed: boolean
   readonly onRetrySave: () => void
   readonly onToggleFavorite: () => void
+  readonly onInsertIntent: () => void
+  readonly sideAvailable: boolean
+  readonly sideOpen: boolean
+  readonly onToggleSide: () => void
   readonly onToggleFullWidth: () => void
   readonly onTrash: () => void
 }) {
@@ -466,12 +526,36 @@ function PageTopBar(props: {
 
       {!props.trashed && (
         <>
+          {props.authorable && (
+            <Tooltip content={props.authored ? '这是我写的文章（在想法卡片里显示标题和梗概）。再点一下取消' : '标成我写的文章：它会出现在想法卡片里，显示标题和梗概'}>
+              <button type="button" className="ti-key nt-icon-key" data-active={props.authored ? '1' : undefined}
+                onClick={props.onToggleAuthored} aria-label="标成我写的文章">
+                <PenLine size={13} />
+              </button>
+            </Tooltip>
+          )}
           <Tooltip content={props.favorite ? '取消收藏' : '收藏（出现在侧栏「收藏」里）'}>
             <button type="button" className="ti-key nt-icon-key" data-active={props.favorite ? '1' : undefined}
               onClick={props.onToggleFavorite} aria-label="收藏">
               <Star size={13} />
             </button>
           </Tooltip>
+          <Tooltip content="插入锚点意图：在正文里光标所在的地方放下一条（Ctrl+Shift+M）">
+            <button type="button" className="ti-key nt-icon-key" aria-label="插入锚点意图"
+              // 不让它抢走正文里的光标
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={props.onInsertIntent}>
+              <AnchorMark size={14} />
+            </button>
+          </Tooltip>
+          {props.sideAvailable && (
+            <Tooltip content={props.sideOpen ? '收起右边你的那一栏' : '展开右边你的那一栏：这一页的锚点句和批注'}>
+              <button type="button" className="ti-key nt-icon-key" data-active={props.sideOpen ? '1' : undefined}
+                aria-label="右侧栏" onClick={props.onToggleSide}>
+                {props.sideOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
+              </button>
+            </Tooltip>
+          )}
           <button type="button" className="ti-key nt-icon-key" aria-label="更多"
             onClick={(e) => { const el = e.currentTarget; setMenuAnchor((cur) => (cur ? null : el)) }}>
             <MoreHorizontal size={14} />
@@ -675,7 +759,7 @@ function PageHeading({ pageId, icon, hasCover, title, readOnly, onIcon, onAddCov
       {kind === 'anchor' && (
         <div className="nt-kind-row" data-tight="1">
           <span className="nt-kind-tag"><Hash size={11} />锚点</span>
-          <span className="nt-kind-note">标题就是这个词；在别的页面里打 # 引用它</span>
+          <span className="nt-kind-note">标题就是这个词；在别的页面里选中它按 Ctrl+Shift+R，或者打 【【</span>
         </div>
       )}
       <textarea

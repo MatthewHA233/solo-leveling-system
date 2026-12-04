@@ -176,3 +176,12 @@ export function formatNoteTime(s: string | null): string {
   const md = `${d.getMonth() + 1}月${d.getDate()}日`
   return d.getFullYear() === now.getFullYear() ? `${md} ${hm}` : `${d.getFullYear()}年${md}`
 }
+
+/** 摘录太长时，围着第一次出现那个词的地方截一段 */
+export function clipAround(text: string, word: string, max: number): string {
+  if (text.length <= max) return text
+  const at = word ? text.toLowerCase().indexOf(word.toLowerCase()) : -1
+  if (at < 0) return `${text.slice(0, max)}…`
+  const start = Math.max(0, Math.min(at - Math.floor(max / 3), text.length - max))
+  return `${start > 0 ? '…' : ''}${text.slice(start, start + max)}${start + max < text.length ? '…' : ''}`
+}

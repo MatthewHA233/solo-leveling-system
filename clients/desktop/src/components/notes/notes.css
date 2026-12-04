@@ -727,12 +727,115 @@ body.nt-col-resizing, body.nt-col-resizing * { cursor: col-resize !important; us
 }
 
 /* ── 批注和涂色 ── */
-.nt-editor .nt-thought { color: #B79CF0; }
-.nt-editor .nt-thought-hl {
-  background: rgba(160, 130, 235, 0.16);
-  box-shadow: 0 1px 0 rgba(183, 156, 240, 0.55);
-  border-radius: 2px;
+/* 批注的话：紧跟在意图图标后面，小一号、压低半行，不打括号 */
+.nt-editor .nt-thought { color: #B79CF0; font-size: 0.78em; vertical-align: -0.28em; line-height: 1; }
+/* 锚点意图的图标：一条批注的把手，可以拖。和后面批注的话一样大、一样高 */
+.nt-intent {
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 0.78em; width: 1.2em; height: 1.2em; margin: 0 2px; vertical-align: -0.42em;
+  border-radius: 3px; cursor: grab; user-select: none;
+  color: #B79CF0; background: rgba(160, 130, 235, 0.16);
+  box-shadow: 0 0 0 1px rgba(183, 156, 240, 0.4);
 }
+.nt-intent:hover { background: rgba(160, 130, 235, 0.3); }
+.nt-editor .nt-intent-on .nt-intent, .nt-editor .ProseMirror-selectednode .nt-intent { color: #1A1310; background: var(--ti-led); box-shadow: 0 0 0 1px rgba(255, 138, 76, 0.9); }
+/* 选文段时的提示条：贴在正文区域的底边，页面再长也一直看得见 */
+.nt-picking-bar {
+  position: sticky; bottom: 14px; z-index: 30;
+  display: flex; align-items: center; gap: 10px; margin: 14px 54px 0; padding: 7px 10px 7px 12px;
+  border-radius: 6px; font-size: 12.5px; color: var(--ti-text);
+  background: linear-gradient(180deg, #33291F, #241D17);
+  box-shadow: 0 0 0 1px rgba(255, 138, 76, 0.55), 0 4px 12px rgba(0, 0, 0, 0.6);
+}
+/* 涂色的几层：不交叠的批注都在第一层（底色）；交叠的自动分到后面几层，画法各不相同，叠在一起也分得开 */
+.nt-editor .nt-thought-hl { border-radius: 2px; }
+.nt-editor .nt-thought-hl-1 { background: rgba(160, 130, 235, 0.16); box-shadow: 0 1px 0 rgba(183, 156, 240, 0.55); }
+.nt-editor .nt-thought-hl-2 { text-decoration: underline solid rgba(255, 154, 98, 0.9) 2px; text-underline-offset: 4px; }
+.nt-editor .nt-thought-hl-3 { text-decoration: underline dashed rgba(120, 200, 190, 0.95) 2px; text-underline-offset: 7px; }
+.nt-editor .nt-thought-hl-4 { background: rgba(120, 200, 190, 0.14); box-shadow: 0 1px 0 rgba(120, 200, 190, 0.6); }
+/* 原文里被标成锚点的词：样子学 LingFlow 的锚点词——蓝到紫的渐变小药丸，白字 */
+.nt-editor .nt-anchor-hl {
+  padding: 0 4px; border-radius: 3px;
+  color: #fff; background: linear-gradient(90deg, #3B82F6, #A855F7);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+  transition: filter 0.15s;
+}
+.nt-editor .nt-anchor-hl:hover { filter: brightness(1.14); }
+/* 这一处还没写锚点句（记号里只有锚点、没有句子）：空心的，只有一圈线。写了句子才填成实的 */
+.nt-editor .nt-anchor-hl:not([data-value*=" "]) { color: #C9BCFF; background: transparent; box-shadow: inset 0 0 0 1.5px #8B7CF6; }
+/* 浓缩：鼠标停在锚点词上时，它所在的那一段原文变成你那句锚点句的样子（见 editor/condense.ts）。
+   句子里和原文撞上的字留着原样（白字）；别的字淡下去；你自己的话填在空当里，也是一样的白字。
+   不画框、不换颜色：停上去看到的就是一句完整的话。平时什么都不画。
+   填进来的字盖在淡下去的字上面；比那段淡字宽的时候，由 condense.ts 把那段淡字撑宽，后面的字往右让。 */
+.nt-editor .nt-condense { color: var(--ti-text); }
+/* 用字的颜色变淡，不用整体透明度：不然挂在上面的填字也跟着淡了 */
+.nt-editor .nt-condense-dim { color: rgba(228, 224, 218, 0.16); position: relative; transition: color 0.18s; }
+.nt-editor .nt-condense-fill { display: inline-block; width: 0; height: 1em; position: relative; vertical-align: baseline; }
+.nt-editor .nt-condense-dim[data-fill]::before,
+.nt-editor .nt-condense-fill[data-fill]::before,
+.nt-editor .nt-condense-dim[data-fill-end]::after,
+.nt-editor .nt-condense-fill[data-fill-end]::after {
+  position: absolute; top: 50%; transform: translateY(-50%); z-index: 2;
+  white-space: nowrap; pointer-events: none;
+  padding: 0 3px; border-radius: 3px;
+  color: var(--ti-text); font-weight: inherit; font-style: normal;
+  /* 垫一层和页面一样的底色，把底下淡下去的字盖住 */
+  background: rgba(13, 12, 11, 0.94);
+}
+.nt-editor .nt-condense-dim[data-fill]::before, .nt-editor .nt-condense-fill[data-fill]::before { content: attr(data-fill); left: 5px; }
+.nt-editor .nt-condense-dim[data-fill-end]::after, .nt-editor .nt-condense-fill[data-fill-end]::after { content: attr(data-fill-end); right: 5px; }
+/* 锚点词一直在最上面：它是鼠标停着的地方，不能被填进来的字盖住 */
+.nt-editor .nt-anchor-hl { position: relative; z-index: 4; }
+/* 以前打 # 插进去的行内引用：在文字里和锚点词一个长相，不带 # */
+.nt-editor .nt-anchor-ref {
+  padding: 0 4px; border-radius: 3px; font-weight: inherit;
+  color: #fff; background: linear-gradient(90deg, #3B82F6, #A855F7);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+.nt-editor .nt-anchor-ref:hover { background: linear-gradient(90deg, #3B82F6, #A855F7); filter: brightness(1.14); }
+.nt-editor .nt-anchor-ref[data-pinned="1"] { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.45); }
+.nt-editor .nt-anchor-ref[data-missing="1"] { color: var(--ti-text-faint); background: none; box-shadow: none; }
+/* 鼠标停在锚点词上的小面板：很小的一条，贴着词（学 LingFlow 的含义块悬浮窗） */
+.nt-float.nt-anchor-pop {
+  padding: 6px 8px; border-radius: 7px;
+  background: rgba(22, 21, 19, 0.95); backdrop-filter: blur(6px);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12), 0 8px 22px rgba(0, 0, 0, 0.6);
+  animation: nt-pop-in 0.16s ease-out;
+}
+@keyframes nt-pop-in { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: scale(1); } }
+.nt-anchor-pop-head { display: flex; align-items: center; gap: 6px; height: 20px; }
+.nt-anchor-pop-name {
+  display: inline-flex; align-items: center; gap: 4px; min-width: 0; padding: 0 4px; height: 20px;
+  border: none; border-radius: 4px; background: transparent; cursor: pointer;
+  color: #B9A3F5; font: inherit; font-size: 11.5px; font-weight: 700;
+}
+.nt-anchor-pop-name > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 170px; }
+.nt-anchor-pop-name:hover { background: rgba(255, 255, 255, 0.07); color: #D6C8FF; }
+.nt-anchor-pop-note { color: var(--ti-text-faint); font-size: 11px; }
+.nt-anchor-pop-fill {
+  height: 18px; padding: 0 6px; border: none; border-radius: 4px; cursor: pointer;
+  background: rgba(255, 255, 255, 0.06); color: var(--ti-text-muted); font: inherit; font-size: 11px; white-space: nowrap;
+}
+.nt-anchor-pop-fill:hover { background: rgba(168, 85, 247, 0.22); color: var(--ti-text); }
+.nt-anchor-pop-x {
+  display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0;
+  border: none; border-radius: 4px; background: transparent; cursor: pointer; color: var(--ti-text-faint);
+}
+.nt-anchor-pop-x:hover { background: rgba(232, 104, 90, 0.16); color: #FF8A7A; }
+.nt-anchor-pop-input {
+  display: block; width: 100%; margin-top: 4px; padding: 5px 7px; resize: none; overflow: auto;
+  border: none; border-radius: 5px; outline: none;
+  background: var(--ti-well); box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.9);
+  color: var(--ti-text); font: inherit; font-size: 13px; line-height: 1.55;
+}
+.nt-anchor-pop-input:focus { box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(168, 85, 247, 0.6); }
+.nt-anchor-pop-input::placeholder { color: var(--ti-text-faint); }
+/* 原文里被原地设成锚点句的那一片：和 # 引用同一个橙色，淡底加一道线 */
+.nt-editor .nt-sentence-hl { background: rgba(255, 138, 76, 0.09); box-shadow: 0 1px 0 rgba(255, 154, 98, 0.75); border-radius: 2px; }
+/* 刚碰过的那条批注：它的话和它照亮的每一片一起加亮 */
+.nt-editor .nt-thought-hl-on { background: rgba(255, 138, 76, 0.2); box-shadow: 0 1px 0 rgba(255, 138, 76, 0.85); border-radius: 2px; }
+.nt-editor .nt-thought-on { background: rgba(183, 156, 240, 0.14); border-radius: 2px; }
 
 /* ── 行内 # 引用 ── */
 .nt-anchor-ref {
@@ -779,6 +882,8 @@ body.nt-col-resizing, body.nt-col-resizing * { cursor: col-resize !important; us
 .nt-sentence-cat:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); }
 .nt-sentence-cat:disabled { cursor: default; }
 .nt-sentence-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--cat); }
+.nt-sentence-mark { color: var(--cat); }
+.nt-ref-mark { vertical-align: -0.14em; margin-right: 2px; }
 .nt-sentence-body { flex: 1; min-width: 0; font-weight: 600; }
 .nt-sentence-ver {
   flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px;
@@ -922,3 +1027,261 @@ body.nt-col-resizing, body.nt-col-resizing * { cursor: col-resize !important; us
 .nt-table tbody tr[data-busy="1"] td { color: var(--ti-text-faint); }
 .nt-table td.nt-table-title { color: var(--ti-text); font-weight: 600; }
 .nt-table td.nt-table-state { font-size: 11.5px; color: var(--ti-text-faint); }
+
+/* ── 锚点目录：领域的树状图 / 全部领域 ── */
+.dm-page { flex: 1; min-height: 0; height: 100%; display: flex; flex-direction: column; padding: 26px 34px 0; }
+.dm-back {
+  border: none; background: transparent; cursor: pointer; padding: 0;
+  color: var(--ti-text-muted); font-size: 12px; font-family: inherit;
+}
+.dm-back:hover { color: var(--ti-text); }
+.dm-back::after { content: '/'; margin-left: 10px; color: var(--ti-text-faint); }
+.dm-canvas { flex: 1; min-height: 0; overflow: auto; padding: 18px 4px 40px; }
+
+/* 一根树枝 = 结点 + 它右边的一列下级；连线是 1px 的刻线 */
+.dm-branch { display: flex; align-items: center; }
+.dm-kids { display: flex; flex-direction: column; margin-left: 26px; }
+.dm-kid { position: relative; padding: 5px 0 5px 26px; }
+.dm-kid::before {
+  content: ''; position: absolute; left: 0; top: 50%; width: 26px; height: 1px;
+  background: rgba(255, 255, 255, 0.16);
+}
+.dm-kid::after {
+  content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 1px;
+  background: rgba(255, 255, 255, 0.16);
+}
+.dm-kid:first-child::after { top: 50%; }
+.dm-kid:last-child::after { bottom: 50%; }
+.dm-kid:only-child::after { display: none; }
+
+.dm-node {
+  position: relative; flex-shrink: 0;
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 30px; padding: 0 6px 0 9px; max-width: 280px;
+  border-radius: 6px; cursor: pointer; user-select: none;
+  color: var(--ti-text-dim); font-size: 13px;
+  background: linear-gradient(180deg, #2B2925, #201E1B);
+  box-shadow: 0 0 0 1px #080807, inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 2px 4px rgba(0, 0, 0, 0.4);
+  transition: color 0.12s, box-shadow 0.12s;
+}
+.dm-node[data-has-kids="1"]::after {
+  content: ''; position: absolute; left: 100%; top: 50%; width: 26px; height: 1px;
+  background: rgba(255, 255, 255, 0.16);
+}
+.dm-node:hover { color: var(--ti-text); box-shadow: 0 0 0 1px rgba(255, 138, 76, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 2px 4px rgba(0, 0, 0, 0.4); }
+/* 还没写锚点句的锚点：空心的（只有一圈刻线），写了才是实的 */
+.dm-node[data-hollow="1"] { background: transparent; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16); color: var(--ti-text-muted); }
+.dm-node[data-root="1"] { height: 36px; padding-left: 12px; font-size: 14px; font-weight: 700; color: var(--ti-text); }
+.dm-node-icon { display: inline-flex; align-items: center; color: var(--ti-text-muted); font-size: 13px; }
+.dm-node-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dm-node-title[data-untitled="1"] { color: var(--ti-text-faint); }
+/* 结点连着几个语境：一枚小读数，点开列出是哪些 */
+.dm-ctx {
+  display: inline-flex; align-items: center; gap: 3px; height: 18px; padding: 0 5px; flex-shrink: 0;
+  border: none; border-radius: 3px; cursor: pointer; font: inherit; font-size: 11px;
+  color: #78C8BE; background: rgba(120, 200, 190, 0.1);
+}
+.dm-ctx:hover { background: rgba(120, 200, 190, 0.22); }
+.dm-node-key { opacity: 0; }
+.dm-node:hover .dm-node-key { opacity: 1; }
+.dm-rename { width: 150px; }
+
+.dm-grid {
+  flex: 1; min-height: 0; overflow: auto; padding: 4px 2px 40px;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; align-content: start;
+}
+.dm-card {
+  display: flex; flex-direction: column; gap: 10px; padding: 14px;
+  border-radius: 8px; cursor: pointer;
+  background: linear-gradient(180deg, #2B2925, #201E1B);
+  box-shadow: 0 0 0 1px #080807, inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 3px 8px rgba(0, 0, 0, 0.4);
+  transition: box-shadow 0.12s;
+}
+.dm-card:hover { box-shadow: 0 0 0 1px rgba(255, 138, 76, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 3px 8px rgba(0, 0, 0, 0.4); }
+.dm-card[data-drop="1"] { box-shadow: 0 0 0 1.5px var(--ti-led), inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 3px 8px rgba(0, 0, 0, 0.4); background: linear-gradient(180deg, #33291F, #241D17); }
+/* 全部领域最上面那一行：还没归领域的锚点，下沉的一条槽 */
+.dm-loose {
+  flex-shrink: 0; display: flex; flex-direction: column; gap: 10px;
+  margin: 0 2px 16px; padding: 12px 14px; border-radius: 8px;
+  background: var(--ti-well);
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.9), 0 1px 0 rgba(255, 255, 255, 0.06);
+  max-height: 34%; overflow: auto;
+}
+.dm-loose-head { display: flex; align-items: center; gap: 10px; }
+.dm-loose-title { color: var(--ti-text); font-size: 13px; font-weight: 700; }
+.dm-chip-btn[draggable="true"] { cursor: grab; }
+.dm-chip-btn[data-dragging="1"] { opacity: 0.4; }
+.dm-chip-btn[data-drop="1"] { color: var(--ti-text); box-shadow: 0 0 0 2px var(--ti-led); }
+.dm-card-head { display: flex; align-items: center; gap: 8px; color: var(--ti-text-muted); }
+.dm-card-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ti-text); font-size: 14px; font-weight: 700; }
+.dm-card-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.dm-chip {
+  display: inline-flex; align-items: center; height: 22px; padding: 0 8px; max-width: 100%;
+  border: none; border-radius: 4px; font-size: 12px; font-family: inherit;
+  color: var(--ti-text-dim); background: rgba(255, 255, 255, 0.05);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dm-chip-more { color: var(--ti-text-faint); background: transparent; }
+.dm-chip-btn { cursor: pointer; }
+.dm-chip-btn:hover { color: var(--ti-text); background: rgba(255, 138, 76, 0.14); }
+
+/* ── 正文右边你的那一栏（NoteSideColumn.tsx）── */
+/* 栏开着：正文那一列靠左，给右边让出位置 */
+.nt-page-scroll[data-side="1"] .nt-page-column { max-width: none; margin: 0; padding-right: 420px; position: relative; }
+.nt-side-col {
+  position: absolute; top: 0; right: 14px; width: 390px;
+  padding-left: 18px; box-shadow: -1px 0 0 rgba(255, 255, 255, 0.08);
+}
+/* 栏开着的时候，批注在右边写、右边看：原文里不再夹着它的图标和小字 */
+.nt-page-scroll[data-side="1"] .nt-editor .nt-intent,
+.nt-page-scroll[data-side="1"] .nt-editor .nt-thought,
+.nt-page-scroll[data-side="1"] .nt-editor [data-inline-content-type="intent"] { display: none; }
+.nt-side-col-head {
+  position: sticky; top: 0; z-index: 2; padding: 12px 0 10px;
+  color: var(--ti-text-muted); font-size: 12px; line-height: 1.5;
+  background: linear-gradient(180deg, rgba(13, 12, 11, 0.96) 70%, rgba(13, 12, 11, 0));
+}
+.nt-side-col-head b { color: var(--ti-text); font-weight: 700; }
+.nt-side-col-head b[data-todo="1"] { color: #C4B5FD; }
+.nt-side-group { position: absolute; left: 18px; right: 0; display: flex; flex-direction: column; gap: 7px; }
+.nt-side-item { position: relative; display: grid; grid-template-columns: auto 1fr auto; column-gap: 8px; align-items: baseline; padding: 2px 4px; margin: -2px -4px; border-radius: 5px; transition: background 0.12s; }
+.nt-side-item[data-hot="1"] { background: rgba(168, 85, 247, 0.14); }
+.nt-side-word {
+  padding: 0 4px; border: none; border-radius: 3px; cursor: pointer; white-space: nowrap; max-width: 150px; overflow: hidden; text-overflow: ellipsis;
+  color: #fff; background: linear-gradient(90deg, #3B82F6, #A855F7); font: inherit; font-size: 12.5px; line-height: 1.55;
+}
+.nt-side-word:hover { filter: brightness(1.14); }
+.nt-side-say-mark { display: inline-flex; color: #B79CF0; transform: translateY(2px); }
+.nt-side-text { min-width: 0; font-size: 14px; line-height: 1.6; color: var(--ti-text); cursor: text; border-radius: 4px; white-space: pre-wrap; word-break: break-word; }
+.nt-side-text:hover { background: rgba(255, 255, 255, 0.05); }
+.nt-side-text[data-empty="1"] { color: var(--ti-text-faint); font-style: italic; }
+.nt-side-item[data-say="1"] .nt-side-text { color: #D9D2F5; }
+.nt-side-item[data-say="1"] .nt-side-text[data-empty="1"] { color: var(--ti-text-faint); }
+.nt-side-input {
+  display: block; width: 100%; min-width: 0; padding: 4px 7px; resize: none; overflow: hidden;
+  border: none; border-radius: 5px; outline: none;
+  background: var(--ti-well); box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(168, 85, 247, 0.6);
+  color: var(--ti-text); font: inherit; font-size: 14px; line-height: 1.6;
+}
+.nt-side-input::placeholder { color: var(--ti-text-faint); }
+.nt-side-x {
+  display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; align-self: start; margin-top: 2px;
+  border: none; border-radius: 4px; background: transparent; cursor: pointer; color: var(--ti-text-faint); opacity: 0; transition: opacity 0.12s;
+}
+.nt-side-item:hover .nt-side-x { opacity: 1; }
+.nt-side-x:hover { background: rgba(232, 104, 90, 0.16); color: #FF8A7A; }
+
+/* 引用的原文里的锚点词：和正文里的锚点词一个长相 */
+.nt-anchor-word {
+  padding: 0 4px; border-radius: 3px; color: #fff;
+  background: linear-gradient(90deg, #3B82F6, #A855F7); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+}
+/* 树状图上，锚点后面的锚点句 */
+.dm-sentence { display: inline-flex; align-items: flex-start; gap: 6px; max-width: 420px; }
+.dm-sentence-text {
+  padding: 3px 8px; border: none; border-radius: 5px; cursor: pointer; text-align: left;
+  background: transparent; color: var(--ti-text); font: inherit; font-size: 13px; line-height: 1.55;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);
+}
+.dm-sentence-text:hover { box-shadow: inset 0 0 0 1px rgba(168, 85, 247, 0.6); }
+.dm-sentence-refs {
+  flex-shrink: 0; min-width: 20px; height: 20px; margin-top: 3px; padding: 0 5px;
+  border: none; border-radius: 10px; cursor: pointer; font: inherit; font-size: 11px; font-weight: 700;
+  color: #fff; background: linear-gradient(90deg, #3B82F6, #A855F7);
+}
+.dm-sentence-refs:hover { filter: brightness(1.15); }
+/* 引用原文的浮层 */
+.nt-float.nt-refs-pop { padding: 8px; }
+.nt-refs-head { padding: 2px 4px 8px; color: var(--ti-text-muted); font-size: 12px; }
+.nt-refs-list { display: flex; flex-direction: column; gap: 6px; max-height: 380px; overflow: auto; }
+.nt-refs-item {
+  display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; text-align: left;
+  border: none; border-radius: 6px; cursor: pointer; font: inherit;
+  background: var(--ti-well); box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.9);
+}
+.nt-refs-item:hover { box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(168, 85, 247, 0.55); }
+.nt-refs-page { display: inline-flex; align-items: center; gap: 5px; color: var(--ti-text-muted); font-size: 12px; }
+.nt-refs-text { color: var(--ti-text-dim); font-size: 13px; line-height: 1.65; white-space: pre-wrap; }
+.nt-side-keys { display: inline-flex; gap: 2px; align-self: start; }
+.nt-side-x[data-plain="1"]:hover { background: rgba(168, 85, 247, 0.2); color: #D6C8FF; }
+/* 原文里的字和它挂的锚点名字不一样时，下面注一行 */
+.nt-side-to { grid-column: 2 / -1; color: var(--ti-text-muted); font-size: 11.5px; }
+
+/* ── 领域的图：像思维导图那样选中、拖动 ── */
+.dm-canvas { outline: none; }
+.dm-hint { color: var(--ti-text-faint); font-size: 11.5px; margin: -6px 0 16px; }
+.dm-node[data-selected="1"] { color: var(--ti-text); box-shadow: 0 0 0 1px #080807, 0 0 0 2px rgba(255, 138, 76, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 2px 4px rgba(0, 0, 0, 0.4); }
+.dm-node[data-selected="1"] .dm-node-key { opacity: 1; }
+.dm-node[data-dragging="1"] { opacity: 0.4; }
+.dm-node[draggable="true"] { cursor: grab; }
+.dm-node[data-drop="inside"] { box-shadow: 0 0 0 2px var(--ti-led), 0 2px 4px rgba(0, 0, 0, 0.4); background: rgba(255, 138, 76, 0.14); }
+.dm-node[data-drop="before"]::before,
+.dm-node[data-drop="after"]::before {
+  content: ''; position: absolute; left: 0; right: 0; height: 2px; border-radius: 1px;
+  background: var(--ti-led); box-shadow: 0 0 8px rgba(255, 120, 60, 0.85); pointer-events: none;
+}
+.dm-node[data-drop="before"]::before { top: -6px; }
+.dm-node[data-drop="after"]::before { bottom: -6px; }
+
+/* 窗口窄的时候：图不跟着被挤扁（句子被挤成一两个字一行），整张图保持自己的宽度，画布横着滚 */
+.dm-canvas > .dm-branch { width: max-content; }
+.dm-branch, .dm-kids, .dm-kid { flex-shrink: 0; }
+.dm-sentence { flex-shrink: 0; width: max-content; max-width: 420px; }
+.dm-sentence-text { min-width: 0; }
+
+/* ── 右侧栏：又遇到一个写过句子的锚点（先回忆再对照）、考我一下 ── */
+.nt-side-text[data-again="1"] { display: flex; align-items: baseline; gap: 8px; color: #C4B5FD; font-style: normal; cursor: default; }
+.nt-side-text[data-again="1"]:hover { background: none; }
+.nt-side-text[data-again="1"] > span { cursor: text; flex: 1; min-width: 0; }
+.nt-side-text[data-again="1"] > span:hover { color: #E3DAFF; }
+.nt-side-peek { all: unset; flex-shrink: 0; font-size: 11.5px; color: var(--ti-text-faint); cursor: pointer; }
+.nt-side-peek:hover { color: var(--ti-text-muted); text-decoration: underline; }
+.nt-recall { grid-column: 2 / -1; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 6px; background: var(--ti-well); box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.8), 0 1px 0 rgba(255, 255, 255, 0.05); }
+.nt-recall-label { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; color: var(--ti-text-faint); }
+.nt-recall-mine { display: flex; flex-direction: column; gap: 2px; padding-bottom: 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.07); }
+.nt-recall-words { font-size: 14px; line-height: 1.6; color: var(--ti-text); white-space: pre-wrap; word-break: break-word; }
+.nt-recall-old { display: flex; flex-direction: column; gap: 4px; }
+.nt-recall-keys, .nt-recall-foot { display: flex; flex-wrap: wrap; gap: 6px; }
+.nt-recall-foot { margin-top: 2px; }
+.nt-recall-key { all: unset; display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 4px; font-size: 12px; color: var(--ti-text-muted); background: rgba(255, 255, 255, 0.06); cursor: pointer; }
+.nt-recall-key:hover { color: var(--ti-text); background: rgba(168, 85, 247, 0.22); }
+.nt-recall-key[data-quiet="1"] { background: none; color: var(--ti-text-faint); }
+.nt-recall-key[data-quiet="1"]:hover { background: rgba(255, 255, 255, 0.06); color: var(--ti-text-muted); }
+.nt-challenge { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 6px; margin-top: 4px; padding: 8px 10px; border-radius: 6px; background: var(--ti-well); box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.8), 0 1px 0 rgba(255, 255, 255, 0.05); font-size: 13px; color: var(--ti-text-muted); }
+.nt-challenge[data-loading="1"] { font-style: italic; color: var(--ti-text-faint); }
+.nt-challenge[data-error="1"] { flex-direction: row; align-items: baseline; justify-content: space-between; color: #FF8A7A; }
+.nt-challenge-q { font-size: 14px; line-height: 1.6; color: var(--ti-text); }
+.nt-challenge-a { width: 100%; box-sizing: border-box; }
+
+/* ── 全部领域：还没归领域的锚点，模型提议挂到哪 ── */
+.dm-propose { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.dm-propose-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.dm-propose-error { font-size: 12px; color: #FF8A7A; }
+.dm-propose-row { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 6px; background: var(--ti-well); box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.8), 0 1px 0 rgba(255, 255, 255, 0.05); font-size: 13px; }
+.dm-propose-arrow { color: var(--ti-text-faint); }
+.dm-propose-to { color: var(--ti-text); font-weight: 600; }
+.dm-propose-why { color: var(--ti-text-muted); font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nt-recall-key:disabled { opacity: 0.5; cursor: default; }
+
+/* ── 嵌在想法卡片总览里的一张卡：只有正文 ── */
+.nt-page[data-embedded="1"] { display: block; flex: none; min-height: 0; }
+.nt-page[data-embedded="1"] .nt-page-scroll { overflow: visible; }
+.nt-page[data-embedded="1"] .nt-page-column { padding-bottom: 0; max-width: none; }
+.nt-page[data-embedded="1"] .nt-editor .bn-editor { padding-inline: 0; font-size: 14px; line-height: 1.8; }
+
+/* ── 想法卡片里的文章：标题 + 梗概 ── */
+.nt-article-title {
+  display: block; width: 100%; margin: 0 0 6px; padding: 0; border: none; background: none; cursor: pointer; text-align: left;
+  color: var(--ti-text); font: inherit; font-size: 17px; font-weight: 700; line-height: 1.5;
+}
+.nt-article-title:hover { color: #FFB38A; }
+.nt-card[data-origin="article"] .nt-card-text { color: var(--ti-text-muted); font-size: 13.5px; }
+.nt-card-text[data-empty="1"] { color: var(--ti-text-faint); }
+
+/* ── 想法卡片页：热力图能点，跳到的那张卡片亮一下；屏幕外的卡片不排版不画 ── */
+.nt-heat-cell[data-day] { cursor: pointer; }
+.nt-heat-cell[data-day]:hover { box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.75); }
+.nt-card[data-jumped] { box-shadow: inset 0 0 0 1px rgba(196, 173, 245, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.04); }
+/* 单独写的那种里面有编辑器和悬浮面板，会被裁掉，所以不加 */
+.nt-card[data-origin="inline"], .nt-card[data-origin="article"] { content-visibility: auto; contain-intrinsic-size: auto 150px; }

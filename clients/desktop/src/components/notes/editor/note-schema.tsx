@@ -6,7 +6,10 @@
 //   锚点和批注（后端 src-tauri/src/notes_index.rs 按这些名字从正文里抽数据，改名要两边一起改）：
 //   · anchorSentence 锚点句块（锚点页里的一条句子，category = 动机 / 观点 / 实践）
 //   · anchorRef      行内 #锚点（sentenceId 非空 = 点到了其中某一句）
-//   · thought / thoughtHl 两个文字样式：批注的话 / 涂上的原文（见 thought-marks.ts）
+//   · intent         行内的锚点意图图标（一条批注的把手，props.id = 批注 id）
+//   · thought / thoughtHl… 文字样式：批注的话 / 它照亮的原文，交叠的批注分在不同的层（见 thought-marks.ts）
+//   · anchorHl       文字样式：原文里被标成锚点的词（值 = 锚点 id，可以再跟一个空格和这里对应的锚点句的块 id）
+//   · sentenceHl     文字样式：原文里被原地设成锚点句的那一片（值 = 锚点页里那句的块 id）
 //   · transcriptLine 语境页里的一句转录（start = 这句从第几秒开始）
 //   代码块换成带语法高亮的版本，默认语言 = 纯文本。
 // ══════════════════════════════════════════════
@@ -17,8 +20,10 @@ import { createReactBlockSpec, createReactInlineContentSpec } from '@blocknote/r
 import { asSentenceCategory, CALLOUT_TONES, SENTENCE_CATEGORIES } from '../note-visuals'
 import { AnchorRefChip, AnchorSentenceView, TranscriptLineView } from './anchor-blocks'
 import { columnBlockSpec, columnListBlockSpec } from './columns'
+import { anchorHlStyleSpec } from './anchor-highlight'
+import { IntentChip } from './intent-chip'
 import { CalloutView, MentionChip, PageLinkView } from './note-blocks'
-import { thoughtHlStyleSpec, thoughtStyleSpec } from './thought-marks'
+import { sentenceHlStyleSpec, THOUGHT_HL_STYLES, thoughtHlStyleSpecs, thoughtStyleSpec } from './thought-marks'
 
 // 「``` + 空格」建代码块时语言是空串：BlockNote 在支持列表里找不到就直接抛错，整个转换作废（Notion 用户最常用的就是这个手势）。
 // 给纯文本挂一个空串别名，空语言就落到纯文本
@@ -131,6 +136,20 @@ const anchorRef = createReactInlineContentSpec(
   },
 )
 
+// 锚点意图的图标：一条意图在正文里的把手，可以拖到别处（见 intent-chip.tsx / thought-marks.ts）
+const intent = createReactInlineContentSpec(
+  {
+    type: 'intent',
+    propSchema: { id: { default: '' } },
+    content: 'none',
+  },
+  {
+    render: ({ inlineContent, editor }) => (
+      <IntentChip id={inlineContent.props.id} editable={editor.isEditable} view={() => editor.prosemirrorView} />
+    ),
+  },
+)
+
 export const noteSchema = BlockNoteSchema.create({
   blockSpecs: {
     ...defaultBlockSpecs,
@@ -147,11 +166,17 @@ export const noteSchema = BlockNoteSchema.create({
     ...defaultInlineContentSpecs,
     pageMention,
     anchorRef,
+    intent,
   },
   styleSpecs: {
     ...defaultStyleSpecs,
     thought: thoughtStyleSpec,
-    thoughtHl: thoughtHlStyleSpec,
+    // 原文里被标成锚点的词（Ctrl+Shift+R），见 anchor-highlight.ts
+    anchorHl: anchorHlStyleSpec,
+    // 原文里被设成锚点句的那一片
+    sentenceHl: sentenceHlStyleSpec,
+    // 涂色的几层（thoughtHl、thoughtHl2…），见 thought-marks.ts
+    ...Object.fromEntries(THOUGHT_HL_STYLES.map((name, i) => [name, thoughtHlStyleSpecs[i]])),
   },
 })
 
