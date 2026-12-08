@@ -10,8 +10,8 @@ import { fetchActivityBlocksRange, fetchIslandChecks, fetchIslands } from './isl
 import { ESTIMATE_LOOKBACK_DAYS, addDays, computePlacements, toDateKey } from './island-model'
 import type { Island } from './island-model'
 import { EMPTY_DAY_PLAN, applyDayPlan } from './day-plan'
-import type { DayPlan, PlannedPlacement } from './day-plan'
-import { OPEN_GATE, fetchDayPlan, fetchIslandGate } from './day-plan-api'
+import type { DayPlan, PlannedPlacement, SlipStat } from './day-plan'
+import { OPEN_GATE, fetchDayPlan, fetchIslandGate, fetchSlipStats } from './day-plan-api'
 import type { IslandGate } from './day-plan-api'
 
 /** 「此刻」多久更新一次：只影响进行中 / 已错过的判断，不用太勤 */
@@ -23,17 +23,20 @@ interface State {
   readonly history: ReadonlyMap<string, readonly ActivityBlock[]>
   readonly plan: DayPlan
   readonly gate: IslandGate
+  readonly slips: ReadonlyMap<string, SlipStat>
   /** 上面几样是给哪一天取的 */
   readonly dateKey: string
 }
 
-const EMPTY: State = { islands: [], checks: new Map(), history: new Map(), plan: EMPTY_DAY_PLAN, gate: OPEN_GATE, dateKey: '' }
+const EMPTY: State = { islands: [], checks: new Map(), history: new Map(), plan: EMPTY_DAY_PLAN, gate: OPEN_GATE, slips: new Map(), dateKey: '' }
 
 export interface UseIslands {
   readonly islands: readonly Island[]
   readonly placements: readonly PlannedPlacement[]
   /** 这一天的方案（A → B → C） */
   readonly plan: DayPlan
+  /** 各条近几天被挪 / 放下了几天（浮岛 id → 次数） */
+  readonly slips: ReadonlyMap<string, SlipStat>
   readonly error: string | null
   readonly reload: () => void
 }
@@ -63,11 +66,12 @@ export function useIslands(selectedDate: Date, activityBlocks: readonly Activity
       fetchActivityBlocksRange(addDays(day, -ESTIMATE_LOOKBACK_DAYS), addDays(day, -1)),
       // 方案读不到不挡着落点：当它是 A
       fetchDayPlan(day).catch(() => EMPTY_DAY_PLAN),
+      fetchSlipStats(day),
     ])
-      .then(async ([islands, checks, history, plan]) => {
+      .then(async ([islands, checks, history, plan, slips]) => {
         const gate = await fetchIslandGate(islands)
         if (cancelled) return
-        setState({ islands, checks, history, plan, gate, dateKey: toDateKey(day) })
+        setState({ islands, checks, history, plan, gate, slips, dateKey: toDateKey(day) })
         setError(null)
       })
       .catch((err) => {
@@ -100,5 +104,5 @@ export function useIslands(selectedDate: Date, activityBlocks: readonly Activity
 
   const reload = useCallback(() => setVersion((v) => v + 1), [])
 
-  return { islands: state.islands, placements, plan: state.dateKey === dateKey ? state.plan : EMPTY_DAY_PLAN, error, reload }
+  return { islands: state.islands, placements, plan: state.dateKey === dateKey ? state.plan : EMPTY_DAY_PLAN, slips: state.slips, error, reload }
 }

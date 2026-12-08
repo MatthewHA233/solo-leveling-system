@@ -5,6 +5,7 @@
 //
 //   GET /api/day-plan?date=YYYY-MM-DD      这一天的方案（没存过 doc = null）
 //   PUT /api/day-plan { date, doc }        覆盖这一天的方案
+//   GET /api/day-plan/range?from=&to=      一段日期里存过方案的那些天（含两端，最多 31 天；看一条浮岛近几天被挪了几次用）
 //   POST /api/day-plan/notice { title, body }   发一条系统通知（自动换了方案时告诉主人；只限本机）
 // ══════════════════════════════════════════════
 
@@ -37,6 +38,14 @@ pub struct DayPlanRow {
 struct DateQuery {
     date: String,
 }
+
+#[derive(Deserialize)]
+struct RangeQuery {
+    from: String,
+    to: String,
+}
+
+const MAX_RANGE_DAYS: i64 = 31;
 
 #[derive(Deserialize)]
 struct SaveRequest {
@@ -95,7 +104,30 @@ fn write(conn: &Connection, date: &str, doc: &serde_json::Value) -> Result<DayPl
     read(conn, date)
 }
 
+fn read_range(conn: &Connection, from: &str, to: &str) -> Result<Vec<DayPlanRow>, String> {
+    let parse = |s: &str| NaiveDate::parse_from_str(s, DATE_FMT).map_err(|_| format!("日期写得不对: {s}"));
+    let days = (parse(to)? - parse(from)?).num_days();
+    if !(0..MAX_RANGE_DAYS).contains(&days) {
+        return Err(format!("日期范围要在 1 到 {MAX_RANGE_DAYS} 天之间"));
+    }
+    let mut stmt = conn
+        .prepare("SELECT date, doc, updated_at FROM day_plans WHERE date >= ?1 AND date <= ?2 ORDER BY date ASC")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![from, to], |r| {
+            let doc: String = r.get(1)?;
+            Ok(DayPlanRow { date: r.get(0)?, doc: serde_json::from_str(&doc).ok(), updated_at: Some(r.get(2)?) })
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
 impl Database {
+    pub async fn day_plan_range(&self, from: &str, to: &str) -> Result<Vec<DayPlanRow>, String> {
+        let conn = self.conn.lock().await;
+        read_range(&conn, from, to)
+    }
+
     pub async fn day_plan_get(&self, date: &str) -> Result<DayPlanRow, String> {
         check_date(date)?;
         let conn = self.conn.lock().await;
@@ -112,6 +144,7 @@ impl Database {
 pub fn routes() -> Router<ApiState> {
     Router::new()
         .route("/api/day-plan", get(get_plan).put(put_plan))
+        .route("/api/day-plan/range", get(get_range))
         .route("/api/day-plan/notice", post(notice))
 }
 
@@ -124,6 +157,10 @@ fn reply<T: Serialize>(r: Result<T, String>) -> Json<ApiResponse<T>> {
 
 async fn get_plan(State(state): State<ApiState>, Query(q): Query<DateQuery>) -> Json<ApiResponse<DayPlanRow>> {
     reply(state.db.day_plan_get(&q.date).await)
+}
+
+async fn get_range(State(state): State<ApiState>, Query(q): Query<RangeQuery>) -> Json<ApiResponse<Vec<DayPlanRow>>> {
+    reply(state.db.day_plan_range(&q.from, &q.to).await)
 }
 
 async fn put_plan(State(state): State<ApiState>, Json(req): Json<SaveRequest>) -> Json<ApiResponse<DayPlanRow>> {
@@ -156,5 +193,9 @@ mod tests {
         assert!(read(&conn, "2026-12-10").unwrap().doc.is_none(), "别的日子不受影响");
         assert!(write(&conn, "2026-12-09", &serde_json::json!([1])).is_err());
         assert!(check_date("12-09").is_err());
+        write(&conn, "2026-12-07", &serde_json::json!({ "versions": [] })).unwrap();
+        let days: Vec<String> = read_range(&conn, "2026-12-03", "2026-12-09").unwrap().into_iter().map(|r| r.date).collect();
+        assert_eq!(days, vec!["2026-12-07", "2026-12-09"]);
+        assert!(read_range(&conn, "2026-12-09", "2026-12-03").is_err());
     }
 }

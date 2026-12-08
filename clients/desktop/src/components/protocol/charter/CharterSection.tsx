@@ -25,6 +25,7 @@ import SourceColumns from './SourceColumns'
 import type { CharterData } from './use-charter'
 import type { ActivityPalette } from '../../../types'
 import type { WatchLibrary } from '../rules/use-watch-library'
+import BoundIslands from './BoundIslands'
 import './charter.css'
 
 function VersionList({ protocolId }: { protocolId: string }) {
@@ -119,6 +120,9 @@ export default function CharterSection({ protocolId, data, lib, palette }: {
       </div>
 
       <RuleShelf lib={lib} palette={palette} clauses={charter.clauses} editable={view.open} onClauses={(clauses) => save({ ...charter, clauses })} />
+
+      <StepHead title="这份协议的一天" hint="昼夜表上属于它的浮岛和日程。协议不算数的日子它们不出现；到点没做上，当天自动往后安排" />
+      <BoundIslands protocolId={protocolId} editable />
 
       <StepHead title="四、什么时候算数" hint="没设循环 = 每天；不设期限 = 一直算。点下面这一行改" />
       {/* 什么时候做：平时就是一行字，点它才展开来改 */}

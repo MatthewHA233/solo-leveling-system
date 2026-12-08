@@ -10,8 +10,8 @@ import type { ActivityPalette } from '../../types'
 import { createIsland, deleteIsland, setIslandCheck, updateIsland } from '../../lib/islands/island-api'
 import { WHOLE_ITEM_ID, describeFallback, describeLock, describePlacementTime, describeRule, islandColor, minuteToHHmm, toDateKey } from '../../lib/islands/island-model'
 import type { Island, IslandKind, IslandRule, PlacementStatus } from '../../lib/islands/island-model'
-import { EMPTY_DAY_PLAN, currentVersion, planLabel } from '../../lib/islands/day-plan'
-import type { DayPlan, PlannedPlacement } from '../../lib/islands/day-plan'
+import { EMPTY_DAY_PLAN, currentVersion, describeSlip, planLabel } from '../../lib/islands/day-plan'
+import type { DayPlan, PlannedPlacement, SlipStat } from '../../lib/islands/day-plan'
 import { saveDayPlan } from '../../lib/islands/day-plan-api'
 import { useConfirm } from '../../hooks/useConfirm'
 import { tone } from '../../lib/color/harmonize'
@@ -26,6 +26,8 @@ interface Props {
   readonly placements: readonly PlannedPlacement[]
   /** 这一天的方案 */
   readonly plan: DayPlan
+  /** 各条近几天被挪 / 放下了几天 */
+  readonly slips: ReadonlyMap<string, SlipStat>
   readonly loadError: string | null
   /** 规则或勾选变了：让上层重新取 */
   readonly onChanged: () => void
@@ -101,7 +103,7 @@ function PlanStrip({ plan, busy, onSet }: { readonly plan: DayPlan; readonly bus
   )
 }
 
-export default function IslandPanel({ selectedDate, palette, islands, placements, plan, loadError, onChanged }: Props) {
+export default function IslandPanel({ selectedDate, palette, islands, placements, plan, slips, loadError, onChanged }: Props) {
   const [editing, setEditing] = useState<Editing | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -192,6 +194,7 @@ export default function IslandPanel({ selectedDate, palette, islands, placements
                 key={p.island.id}
                 placement={p}
                 planName={planName}
+                slipText={describeSlip(slips.get(p.island.id))}
                 palette={palette}
                 busy={busy}
                 onToggle={(itemId) => toggle(p, itemId)}
@@ -222,6 +225,8 @@ interface CardProps {
   readonly placement: PlannedPlacement
   /** 现在这一版叫什么（A / B / C） */
   readonly planName: string
+  /** 近几天被挪 / 放下的情况（没出过状况是空串） */
+  readonly slipText: string
   readonly palette: ActivityPalette
   readonly busy: boolean
   readonly onToggle: (itemId: string) => void
@@ -229,7 +234,7 @@ interface CardProps {
   readonly onDelete: () => void
 }
 
-function PlacementCard({ placement: p, planName, palette, busy, onToggle, onEdit, onDelete }: CardProps) {
+function PlacementCard({ placement: p, planName, slipText, palette, busy, onToggle, onEdit, onDelete }: CardProps) {
   const { rule } = p.island
   const color = tone(islandColor(rule, palette, theme.warningOrange))
   const note = basisNote(p, planName)
@@ -260,6 +265,7 @@ function PlacementCard({ placement: p, planName, palette, busy, onToggle, onEdit
       {rule.lock && <div style={styles.ruleText}>{describeLock(rule.lock)}</div>}
       {fallbackText && <div style={styles.ruleText}>{fallbackText}</div>}
       {note && <div style={styles.noteText}>{note}</div>}
+      {slipText && <div style={styles.noteText}>{slipText}</div>}
       <div style={styles.itemList}>
         {rows.map((item) => {
           const checked = p.doneItemIds.includes(item.id)

@@ -13,8 +13,8 @@ import { recurCountsOn } from '../protocol-brief'
 import { fetchActivityBlocksRange, fetchIslandChecks, fetchIslands } from './island-api'
 import { ESTIMATE_LOOKBACK_DAYS, addDays, computePlacements, toDateKey } from './island-model'
 import type { Island } from './island-model'
-import { applyDayPlan, normalizeDayPlan } from './day-plan'
-import type { DayPlan, PlannedPlacement } from './day-plan'
+import { SLIP_LOOKBACK_DAYS, applyDayPlan, normalizeDayPlan, slipStats } from './day-plan'
+import type { DayPlan, PlannedPlacement, SlipStat } from './day-plan'
 
 interface ApiResponse<T> {
   success: boolean
@@ -49,6 +49,17 @@ export async function fetchDayPlan(date: Date): Promise<DayPlan> {
 export async function saveDayPlan(date: Date, plan: DayPlan): Promise<DayPlan> {
   const row = await call<{ doc: unknown }>('/api/day-plan', jsonInit('PUT', { date: toDateKey(date), doc: plan }))
   return normalizeDayPlan(row.doc)
+}
+
+/** 这一天之前几天各条被挪 / 放下的次数（读不到就当都没有） */
+export async function fetchSlipStats(day: Date): Promise<Map<string, SlipStat>> {
+  try {
+    const rows = await call<{ doc: unknown }[]>(`/api/day-plan/range?from=${toDateKey(addDays(day, -SLIP_LOOKBACK_DAYS))}&to=${toDateKey(addDays(day, -1))}`)
+    return slipStats(rows.map((r) => normalizeDayPlan(r.doc)))
+  } catch (err) {
+    console.warn('[DayPlan] 读近几天的方案失败', err)
+    return new Map()
+  }
 }
 
 /** 发一条系统通知（失败不算事） */

@@ -283,6 +283,40 @@ export function replan(planned: readonly PlannedPlacement[], plan: DayPlan, nowM
   return { overrides, reason: lines.join('；') }
 }
 
+// ── 近几天的情况（长期那一半：哪一条老是做不上）──
+
+/** 回头看几天 */
+export const SLIP_LOOKBACK_DAYS = 7
+/** 这么多天里有几天被挪走或放下，就提一句「原定的时间可能不合适」 */
+export const SLIP_HINT_DAYS = 3
+
+export interface SlipStat {
+  /** 被往后挪或压短的天数 */
+  readonly moved: number
+  /** 被放下的天数 */
+  readonly dropped: number
+}
+
+/** 各条浮岛 / 日程在这些天里被挪了几天、放下了几天（按每天最后那一版算） */
+export function slipStats(plans: Iterable<DayPlan>): Map<string, SlipStat> {
+  const out = new Map<string, SlipStat>()
+  for (const plan of plans) {
+    for (const [id, o] of Object.entries(currentVersion(plan)?.overrides ?? {})) {
+      const stat = out.get(id) ?? { moved: 0, dropped: 0 }
+      out.set(id, o.dropped ? { ...stat, dropped: stat.dropped + 1 } : { ...stat, moved: stat.moved + 1 })
+    }
+  }
+  return out
+}
+
+/** 一句话说这一条近几天的情况；没出过状况返回空串 */
+export function describeSlip(stat: SlipStat | undefined): string {
+  if (!stat || stat.moved + stat.dropped === 0) return ''
+  const parts = [stat.moved > 0 ? `${stat.moved} 天往后挪了` : '', stat.dropped > 0 ? `${stat.dropped} 天放下了` : ''].filter(Boolean)
+  const hint = stat.moved + stat.dropped >= SLIP_HINT_DAYS ? '，原定的时间可能不合适' : ''
+  return `近 ${SLIP_LOOKBACK_DAYS} 天有 ${parts.join('、')}${hint}`
+}
+
 /** 一句话说现在是哪一版、怎么来的（面板和 Fairy 都用） */
 export function describeDayPlan(plan: DayPlan): string {
   const current = currentVersion(plan)

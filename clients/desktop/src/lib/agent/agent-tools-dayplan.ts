@@ -8,9 +8,9 @@ import { fetchActivityPalette } from '../local-api'
 import type { ToolDefinition } from '../llm/types'
 import { notifyDayNightChanged } from '../islands/island-api'
 import { BLOCK_MINUTES, DAY_MINUTES, describePlacementTime, minuteToHHmm, parseHHmm, toDateKey } from '../islands/island-model'
-import { appendVersion, currentVersion, describeDayPlan, planLabel } from '../islands/day-plan'
-import type { DayOverride, DayPlan, PlannedPlacement } from '../islands/day-plan'
-import { loadDay, saveDayPlan } from '../islands/day-plan-api'
+import { appendVersion, currentVersion, describeDayPlan, describeSlip, planLabel } from '../islands/day-plan'
+import type { DayOverride, DayPlan, PlannedPlacement, SlipStat } from '../islands/day-plan'
+import { fetchSlipStats, loadDay, saveDayPlan } from '../islands/day-plan-api'
 
 export interface DayPlanTool {
   readonly definition: ToolDefinition
@@ -33,7 +33,7 @@ function parseDay(value: unknown): Date {
   return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
 }
 
-function placementLine(p: PlannedPlacement): string {
+function placementLine(p: PlannedPlacement, slips?: ReadonlyMap<string, SlipStat>): string {
   const { rule } = p.island
   const notes = [
     p.dropped ? '今天放下了' : STATUS_TEXT[p.status],
@@ -43,17 +43,18 @@ function placementLine(p: PlannedPlacement): string {
     rule.lock ? '带锁，不能挪' : '',
     rule.fallback?.keep ? '保底' : '',
     rule.fallback?.minDurationMin != null ? `最短 ${rule.fallback.minDurationMin} 分钟` : '',
+    describeSlip(slips?.get(p.island.id)),
   ].filter(Boolean)
   return `- ${rule.name}（id ${p.island.id}）：${describePlacementTime(p)}，${notes.join('，')}`
 }
 
-function planText(dateKey: string, plan: DayPlan, planned: readonly PlannedPlacement[]): string {
+function planText(dateKey: string, plan: DayPlan, planned: readonly PlannedPlacement[], slips?: ReadonlyMap<string, SlipStat>): string {
   const lines = [`${dateKey} 的安排，现在是${describeDayPlan(plan)}`]
   if (plan.versions.length > 1) {
     lines.push('前面几版：', ...plan.versions.slice(0, -1).map((v) => `  ${planLabel(v.seq)}（${minuteToHHmm(v.atMinute)}）：${v.reason || '没写原因'}`))
   }
   if (planned.length === 0) lines.push('这一天没有浮岛或日程')
-  else lines.push('各条现在的位置：', ...planned.map(placementLine))
+  else lines.push('各条现在的位置：', ...planned.map((p) => placementLine(p, slips)))
   return lines.join('\n')
 }
 
@@ -76,7 +77,8 @@ const getDayPlan: DayPlanTool = {
       description:
         '看某一天的安排走到哪一版：A 是照规则排的；哪一条到点没做上，电脑会自动换到 B（往后挪）、再换到 C（只留保底的）。' +
         '返回现在这一版各条浮岛 / 日程排在几点、哪些被挪过、哪些今天放下了，以及每一版为什么换。' +
-        '当天换过方案以后，各条的时间以这里为准（GetIslands 给的是照规则排的原样）。',
+        '当天换过方案以后，各条的时间以这里为准（GetIslands 给的是照规则排的原样）。' +
+        '哪一条写着「近 7 天有几天往后挪了 / 放下了，原定的时间可能不合适」，可以找个合适的时候跟主人提一句：要不要把这条规则本身改一改（主人点头了用 SaveIsland 改）。',
       parameters: {
         type: 'object',
         properties: { date: { type: 'string', description: '日期 YYYY-MM-DD，不传 = 今天' } },
@@ -85,8 +87,8 @@ const getDayPlan: DayPlanTool = {
   },
   async execute(args) {
     const date = parseDay(args.date)
-    const day = await loadDay(date, await fetchActivityPalette())
-    return planText(toDateKey(date), day.plan, day.planned)
+    const [day, slips] = await Promise.all([loadDay(date, await fetchActivityPalette()), fetchSlipStats(date)])
+    return planText(toDateKey(date), day.plan, day.planned, slips)
   },
 }
 

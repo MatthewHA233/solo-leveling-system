@@ -14,6 +14,7 @@ import {
 import { rangeText, ruleRecurText, STRENGTH_META, type WatchRule } from '../../../lib/watch-rules-api'
 import ProtocolNow from './ProtocolNow'
 import ToolIcon from './ToolIcon'
+import BoundIslands from './BoundIslands'
 import './charter.css'
 
 const ICON_SIZE = 16
@@ -104,6 +105,8 @@ export default function CharterDocument({ name, view, rules }: {
           })}
         </div>
       )}
+
+      <BoundIslands protocolId={view.protocolId} editable={false} />
 
       {!empty && <div className="pd-foot">{footLine(view)}</div>}
     </article>

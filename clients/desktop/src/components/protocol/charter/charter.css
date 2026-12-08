@@ -158,6 +158,16 @@
 .pc-add[aria-pressed="true"] { border-style: solid; border-color: rgba(255, 138, 76, 0.6); color: var(--ti-text); }
 
 /* ── 最下面一行：什么时候做 ── */
+/* 这份协议带着的浮岛和日程（BoundIslands.tsx） */
+.pd-islands { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; }
+article > .pd-islands { margin-top: 26px; }
+.pd-islands-label { font-size: 11px; letter-spacing: 0.2em; color: var(--ti-text-muted); }
+.pd-island { display: flex; align-items: baseline; gap: 12px; font-size: 13px; color: var(--ti-text-dim); }
+.pd-island[data-off="1"] { opacity: 0.55; }
+.pd-island-name { flex-shrink: 0; font-size: 14.5px; font-weight: 700; color: var(--ti-text); }
+.pd-island-rule { flex: 1; min-width: 0; line-height: 1.55; }
+.pd-island-pick { max-width: 320px; height: 30px; }
+
 .pd-foot { margin-top: 30px; font-size: 13px; letter-spacing: 0.03em; color: var(--ti-text-faint); }
 .pd-foot-btn {
   display: flex; align-items: baseline; gap: 14px; width: 100%;

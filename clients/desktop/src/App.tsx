@@ -1133,7 +1133,7 @@ export default function App() {
   }, [])
 
   // 浮岛与日程：规则 + 当天记录 + 近几天记录 → 当天落点
-  const { islands, placements: islandPlacements, plan: dayPlan, error: islandsError, reload: reloadIslands } = useIslands(selectedDate, activityBlocks, activityPalette)
+  const { islands, placements: islandPlacements, plan: dayPlan, slips: islandSlips, error: islandsError, reload: reloadIslands } = useIslands(selectedDate, activityBlocks, activityPalette)
   // 带锁的那几条：到了时间自动锁上名单里的应用和网站（规则、勾选、记录一变就重新对一次）
   useIslandLock(activityPalette, islandPlacements)
   // 今天哪一条到点没做上：自动出下一版方案（A → B → C）
@@ -3997,6 +3997,7 @@ export default function App() {
                           islands={islands}
                           placements={islandPlacements}
                           plan={dayPlan}
+                          slips={islandSlips}
                           loadError={islandsError}
                           onChanged={reloadIslands}
                         />
