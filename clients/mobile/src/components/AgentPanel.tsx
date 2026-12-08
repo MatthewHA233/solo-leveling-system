@@ -311,6 +311,7 @@ export default function AgentPanel({ visible, onClose }: Props) {
                 messages={ctrl.messages}
                 isProcessing={ctrl.isProcessing}
                 onSend={onSend}
+                onStop={ctrl.stopReply}
                 pendingImages={pendingImages}
                 imageGateRef={imageGateRef}
                 onPressAttach={onPressAttach}

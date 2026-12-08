@@ -27,7 +27,16 @@ import type { AgentConfig } from './lib/agent/agent-config'
 import { configUpdatesFromSettings, seedWrites, settingWrites } from './lib/agent/synced-settings'
 import { getFeatureModel, getFishApiKey, getModelDef, logModelUsage, modelSeesImages, pullCatalogModels, realtimeUsageToDashScope, saveFishApiKey, sumModelCalls, type RealtimeUsage } from './lib/model-audit'
 import { buildStaticPrompt, buildDynamicContext, buildConversationSummary } from './lib/ai/prompt-templates'
-import type { ActivityTagRecord, AppUsageRecord, BiliRecord, GoalRecord } from './lib/ai/prompt-templates'
+import type { ActivityTagRecord, AppUsageRecord, BiliRecord, GoalRecord, LockStateRecord } from './lib/ai/prompt-templates'
+import { fetchCurrentSession } from './lib/protocol-api'
+import { fetchProtocolBriefing } from './lib/protocol-brief'
+
+/** 主窗口在不在：在 body 上挂一个类给 index.css 用（「主窗口里普通文字不发光」那条规则）。
+ *  以前那条规则写的是 body:has(.app-shell)，页面上任何地方多一个、少一个结点（包括改一个字），
+ *  浏览器都要把整页每个元素的样式重算一遍，实测一次 15 毫秒左右；换成类就不用了。 */
+const markAppShell = (el: HTMLDivElement | null): void => {
+  document.body.classList.toggle('has-app-shell', el != null)
+}
 import { tagAliasRecords } from './lib/agent/agent-tools-daynight'
 import { compactAppUsage, classifyIntent } from './lib/ai/context-intent'
 
@@ -108,6 +117,8 @@ import './styles/topbar.css'
 import ScreenBezel from './components/ui/ScreenBezel'
 import ChassisPlate from './components/ui/ChassisPlate'
 import ChatPanel from './components/ChatPanel'
+import { ChatDockControls, useChatDock } from './components/chat-dock'
+import { PROTOCOL_FOCUS_EVENT } from './lib/protocol-api'
 import { revealChatMessage } from './components/chat-window'
 import SessionPicker from './components/SessionPicker'
 import { useDockPresence } from './components/ui/DockCoupler'
@@ -452,6 +463,13 @@ export default function App() {
   // tab 行 hover 状态 — 平时两卡完全重叠；hover 时背后卡向上滑出露顶（Aceternity tabs 行为）
   const [tabsHovering, setTabsHovering] = useState(false)
 
+  // Fairy 刚立了或改了一份协议：主舞台切到协议志（协议志自己再切到协议页、选中那一份）
+  useEffect(() => {
+    const onFocus = () => setMainView('motivation')
+    window.addEventListener(PROTOCOL_FOCUS_EVENT, onFocus)
+    return () => window.removeEventListener(PROTOCOL_FOCUS_EVENT, onFocus)
+  }, [])
+
   // 离开昼夜表时，把昼夜表的本地交互状态都退掉（编辑画笔 / 选中 / hover / pin 详情）
   // 避免切走后还残留"我在编辑那个标签"或"在 hover 某段"的鬼魂状态
   useEffect(() => {
@@ -469,6 +487,8 @@ export default function App() {
   // 右侧栏可拖拽宽度（持久化到 localStorage）
   const RIGHT_PANEL_MIN = 260
   const RIGHT_PANEL_MAX = 820
+  // 通讯栏摆在哪：停靠 / 浮成对话框 / 收起
+  const chatDock = useChatDock()
   const [rightPanelWidth, setRightPanelWidth] = useState<number>(() => {
     const stored = typeof localStorage !== 'undefined' ? localStorage.getItem('slu.rightPanelWidth') : null
     const n = stored ? Number(stored) : NaN
@@ -2520,13 +2540,32 @@ export default function App() {
     const wantBili = !intent || intent.bili
     const wantGoals = !intent || intent.goals
 
-    const [goalsRes, perceptionSpans, activityBlocksRes, activityPaletteRes, biliSpans] = await Promise.allSettled([
+    const [goalsRes, perceptionSpans, activityBlocksRes, activityPaletteRes, biliSpans, lockRes, briefingRes] = await Promise.allSettled([
       fetchGoals('active'),
       fetchPerceptionSpans(today),
       fetchActivityBlocks(today),
       fetchActivityPalette(),
       fetchBiliSpans(today),
+      fetchCurrentSession(),
+      fetchProtocolBriefing(today),
     ] as const)
+    // 今天生效的协议；读不到就不带这一段
+    const briefing = briefingRes.status === 'fulfilled' ? briefingRes.value : null
+    // 此刻正在执行的锁（手动开的协议或浮岛带的），没有就不带这一段
+    const lockSession = lockRes.status === 'fulfilled' && lockRes.value && !lockRes.value.endedAt ? lockRes.value : null
+    const lockState: LockStateRecord | undefined = lockSession
+      ? {
+          name: lockSession.protocolName,
+          fromIsland: lockSession.protocolId.startsWith('island:'),
+          mode: lockSession.mode,
+          apps: [...lockSession.apps],
+          sites: [...lockSession.sites],
+          startedAt: toHHmm(lockSession.startedAt),
+          endAt: lockSession.plannedEndAt ? toHHmm(lockSession.plannedEndAt) : null,
+          interceptCount: lockSession.interceptCount,
+          stopRequested: !!lockSession.stopRequestedAt,
+        }
+      : undefined
 
     const goals: GoalRecord[] = goalsRes.status === 'fulfilled'
       ? goalsRes.value.map((g) => ({ title: g.title, tags: parseGoalTags(g) }))
@@ -2561,6 +2600,11 @@ export default function App() {
       focusedCard: focusedCardRef.current ?? undefined,
       // 标签说法也不裁剪：「刚吃完饭」这种话不一定被认成活动意图，而记标签正要用它
       tagAliases: tagAliasRecords(currentPalette),
+      // 锁的状态也不裁剪：主人随时可能问「怎么打不开」
+      lockState,
+      // 协议也不裁剪：条文是主人给自己立的规矩，哪一轮都可能用上
+      protocols: briefing?.protocols,
+      protocolNudge: briefing?.nudge,
     })
     promptPartsRef.current = { staticPrompt, dynamicContext }
     asrVocabularyRef.current = buildAsrVocabulary({
@@ -3423,6 +3467,17 @@ export default function App() {
   }
 
   // 聊天栏的回调（稳定引用，StageChatPanel 才跳得过去）
+  // 停止（聊天栏的停止键、Esc）：停掉正在进行的回复和朗读。主人排着队的话也不再接着答（已经显示、存好，去掉「排队中」）
+  const stopReply = useCallback(() => {
+    if (replyControlRef.current) {
+      replyControlRef.current.interrupt()
+      replyControlRef.current = null
+      emitFairy('idle')
+    }
+    dropQueuedPrompts()
+    setChatMessages((prev) => (prev.some((m) => m.queued) ? prev.map((m) => (m.queued ? { ...m, queued: false } : m)) : prev))
+  }, [])
+
   const sendFromPanel = useCallback((text: string, images: readonly PendingImage[]) => {
     submitTyped(text, images)
   }, [submitTyped])
@@ -3447,7 +3502,7 @@ export default function App() {
   }, [pickerOpen])
 
   return (
-    <div className="app-shell" style={{
+    <div className="app-shell" ref={markAppShell} style={{
       // 最外圈不留白：Windows 去掉系统标题栏后，外圈那 8px 深色底会变成一圈黑框；面板之间的缝（gap）保留
       display: 'flex', flexDirection: 'column',
       gap: 8, padding: 0,
@@ -3721,13 +3776,11 @@ export default function App() {
           </div>
           <div style={{ ...mainPanelStyle('motivation'), display: 'flex' }}>
             <ScreenBezel view="motivation">
-              {/* 协议志：协议 / 专注锁 / 清单（滴答清单式任务树，和昼夜表计划层同一份数据）/ 动机云 */}
+              {/* 协议志：协议 / 应用 / 清单（滴答清单式任务树，和昼夜表计划层同一份数据）/ 动机云 */}
               <StageProtocolView
                 palette={activityPalette}
                 onPaletteChange={refreshActivityPalette}
                 onPlanNodesChange={handlePlanNodesChange}
-                selectedDate={selectedDate}
-                perceptionSpans={perceptionSpans}
               />
             </ScreenBezel>
           </div>
@@ -3762,7 +3815,7 @@ export default function App() {
           return (
         <ChassisPlate
           className="right-panel-hud ti-plate"
-          outerStyle={{ width: rightPanelWidth, flexShrink: 0 }}
+          outerStyle={chatDock.outerStyle(rightPanelWidth)}
           style={{
             display: 'flex', flexDirection: 'column',
             // CSS 变量供子级滚动条引用（动态跟随 rightPanelAccent）
@@ -3831,6 +3884,7 @@ export default function App() {
           `}</style>
 
           {/* 编辑模式：右上角 X 关闭按钮（HUD 切角风格，= ① 主按钮再点击退出编辑模式） */}
+          <ChatDockControls dock={chatDock} />
           {editMode && (
             <button
               type="button"
@@ -4006,6 +4060,7 @@ export default function App() {
                     messages={chatMessages}
                     isProcessing={isProcessing}
                     onSend={sendFromPanel}
+                    onStop={stopReply}
                     takeVoiceImagesRef={takeVoiceImagesRef}
                     agentName={config.agentName}
                     userCallsign={config.agentCallUser}
@@ -4064,7 +4119,7 @@ export default function App() {
           phase={pickerDock.phase}
           sessions={sessions}
           currentSessionId={sessionIdRef.current}
-          dockRight={rightPanelWidth}
+          dockRight={chatDock.reserved(rightPanelWidth)}
           onSelect={(id, ts, title) => { switchSession(id, ts, title) }}
           onNewSession={() => { newSession() }}
           onDelete={async (id) => {
@@ -4156,7 +4211,7 @@ export default function App() {
       />
 
       {/* 活动记录涂块 toast（10s 自动消失） */}
-      <ActivityToast toast={paintToast} onDismiss={() => setPaintToast(null)} rightPanelWidth={rightPanelWidth} />
+      <ActivityToast toast={paintToast} onDismiss={() => setPaintToast(null)} rightPanelWidth={chatDock.reserved(rightPanelWidth)} />
 
       {/* 首次开启独显高性能 → 右上角一块钛板提示，常驻直到用户选「立即重启」或「下次再说」 */}
       {gpuToastVisible && (

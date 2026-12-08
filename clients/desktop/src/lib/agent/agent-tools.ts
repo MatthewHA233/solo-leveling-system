@@ -10,6 +10,9 @@ import type { ActivityPalette } from '../../types'
 import type { ToolDefinition } from '../llm/types'
 import { DAYNIGHT_TOOLS } from './agent-tools-daynight'
 import { TRANSCRIBE_TOOLS } from './agent-tools-transcribe'
+import { APP_TOOLS } from './agent-tools-apps'
+import { NOTE_TOOLS } from './agent-tools-notes'
+import { PROTOCOL_TOOLS } from './agent-tools-protocol'
 
 // ── 内部 Tool 接口 ──
 
@@ -924,6 +927,9 @@ const ALL_TOOLS: readonly Tool[] = [
   editFile,
   ...DAYNIGHT_TOOLS,
   ...TRANSCRIBE_TOOLS,
+  ...APP_TOOLS,
+  ...NOTE_TOOLS,
+  ...PROTOCOL_TOOLS,
 ]
 
 /** 发给 AI 的工具定义列表（OpenAI function calling 格式） */

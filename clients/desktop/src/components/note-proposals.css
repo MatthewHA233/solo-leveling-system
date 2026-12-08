@@ -1,0 +1,43 @@
+/* 聊天栏里的选择题（NoteProposalCards）：一块凸起的小钛片，里面一句话、一个下沉输入槽、两个键。
+   钛合金机体语言见 styles/titanium.css。不用左侧竖线，不用四角括号。 */
+
+.np-stack {
+  flex-shrink: 0;
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 10px 12px 2px 14px;
+  max-height: 46%; overflow-y: auto;
+}
+
+.np-card {
+  padding: 10px 12px 10px;
+  border-radius: 6px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.015)), #1D1B19;
+  box-shadow:
+    0 0 0 1px #080807,
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.5),
+    0 4px 10px rgba(0, 0, 0, 0.5);
+  color: var(--ti-text);
+}
+
+.np-head { display: flex; align-items: baseline; gap: 8px; }
+.np-question { font-size: 11px; letter-spacing: 0.18em; color: var(--ti-text-muted); }
+.np-anchor { font-size: 12px; font-family: var(--ti-font-mono); color: var(--ti-led); }
+
+.np-text { margin-top: 6px; font-size: 14px; line-height: 1.55; font-weight: 600; user-select: text; }
+
+.np-link { margin-top: 4px; font-size: 11.5px; color: var(--ti-text-faint); }
+
+.np-input {
+  width: 100%; height: 30px; margin-top: 9px; padding: 0 10px;
+  border: none; border-radius: 5px; outline: none;
+  background: var(--ti-well); color: var(--ti-text);
+  font: inherit; font-size: 13px;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.95), 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+.np-input:focus { box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.95), 0 0 0 1px rgba(255, 138, 76, 0.5); }
+.np-input::placeholder { color: var(--ti-text-faint); }
+
+.np-actions { display: flex; align-items: center; gap: 8px; margin-top: 9px; }
+.np-btn { height: 26px; padding: 0 14px; font-size: 12px; }
+.np-error { font-size: 12px; color: #F0B25A; min-width: 0; }

@@ -17,6 +17,11 @@
 //   GET    /api/notes/anchor-stats          每个锚点被引用了几处、里面有几条锚点句
 //   GET    /api/notes/anchors/{id}/sentences  这个锚点里的锚点句
 //   GET    /api/notes/anchors/{id}/backlinks  谁引用了这个锚点
+//   GET    /api/notes/anchors/{id}/origins    这个锚点是由哪几句锚点句产生的（句子上标了「产生了这个词」）
+//   POST   /api/notes/anchors/{id}/mentions/mute  屏蔽一处提到 { page_id, block_id? }（不给 block_id = 这一整页）
+//   DELETE /api/notes/anchors/{id}/mentions/mute  这个锚点屏蔽过的全部恢复
+//   GET    /api/notes/anchors/{id}/mentions   全部页面里按字找到的、提到这个锚点的地方（名字 + 别的说法）
+//   GET    /api/notes/sentences?category=&q=&limit=  跨锚点找锚点句（按类别、按字），最近改过的在前
 //   GET    /api/notes/sentences/{page_id}/{block_id}/versions  一条锚点句的各版
 //   POST   /api/notes/import-legacy         旧数据迁进来用的一次性口子：带着原来的 id 和时间建页、换正文（迁完就删）
 //   POST   /api/notes/practice              记一次练习（再遇到时先回忆的那一遍 / 答 AI 出的题），只记过程
@@ -49,7 +54,9 @@ use crate::notes::{
     is_valid_asset_name, note_assets_dir, CreateNotePageRequest, CreateThoughtRequest, EnsureContextRequest, ImportLegacyReport, ImportLegacyRequest,
     MoveNotePageRequest, NoteAsset, NotePage, NotePageMeta, NoteSearchHit, RecordPracticeRequest, UpdateNotePageRequest, NOTE_ASSET_MAX_BYTES,
 };
-use crate::notes_index::{AnchorContextLink, AnchorSentence, AnchorStat, Backlink, ContextPage, SentenceVersion, ThoughtCard, ThoughtDay};
+use crate::notes_index::{
+    AnchorContextLink, AnchorSentence, AnchorStat, Backlink, ContextPage, SentenceHit, SentenceVersion, ThoughtCard, ThoughtDay,
+};
 
 type Db = Arc<Database>;
 
@@ -87,6 +94,10 @@ where
         .route("/api/notes/import-legacy", post(import_legacy))
         .route("/api/notes/anchors/{id}/sentences", get(anchor_sentences))
         .route("/api/notes/anchors/{id}/backlinks", get(anchor_backlinks))
+        .route("/api/notes/anchors/{id}/mentions", get(anchor_mentions))
+        .route("/api/notes/anchors/{id}/mentions/mute", post(mention_mute).delete(mention_unmute))
+        .route("/api/notes/anchors/{id}/origins", get(anchor_origins))
+        .route("/api/notes/sentences", get(find_sentences))
         .route("/api/notes/sentences/{page_id}/{block_id}/versions", get(sentence_versions))
         .route("/api/notes/thoughts", get(list_thoughts).post(create_thought))
         .route("/api/notes/thoughts/heatmap", get(thought_heatmap))
@@ -219,6 +230,45 @@ async fn anchor_context_links(State(db): State<Db>) -> Json<ApiResponse<Vec<Anch
 
 async fn anchor_sentences(State(db): State<Db>, Path(id): Path<String>) -> Json<ApiResponse<Vec<AnchorSentence>>> {
     reply(db.notes_anchor_sentences(&id).await)
+}
+
+#[derive(Deserialize)]
+struct FindSentencesQuery {
+    /// motive / view / practice；不传 = 不分类别
+    #[serde(default)]
+    category: String,
+    #[serde(default)]
+    q: String,
+    limit: Option<i64>,
+}
+
+const FIND_SENTENCES_DEFAULT: i64 = 60;
+
+async fn find_sentences(State(db): State<Db>, Query(q): Query<FindSentencesQuery>) -> Json<ApiResponse<Vec<SentenceHit>>> {
+    reply(db.notes_find_sentences(q.category.trim(), &q.q, q.limit.unwrap_or(FIND_SENTENCES_DEFAULT)).await)
+}
+
+#[derive(Deserialize)]
+struct MuteMentionBody {
+    page_id: String,
+    #[serde(default)]
+    block_id: String,
+}
+
+async fn mention_mute(State(db): State<Db>, Path(id): Path<String>, Json(body): Json<MuteMentionBody>) -> Json<ApiResponse<()>> {
+    reply(db.notes_mute_mention(&id, &body.page_id, &body.block_id).await)
+}
+
+async fn mention_unmute(State(db): State<Db>, Path(id): Path<String>) -> Json<ApiResponse<()>> {
+    reply(db.notes_clear_mention_mutes(&id).await)
+}
+
+async fn anchor_origins(State(db): State<Db>, Path(id): Path<String>) -> Json<ApiResponse<Vec<crate::notes_index::Origin>>> {
+    reply(db.notes_anchor_origins(&id).await)
+}
+
+async fn anchor_mentions(State(db): State<Db>, Path(id): Path<String>) -> Json<ApiResponse<crate::notes_index::MentionList>> {
+    reply(db.notes_anchor_mentions(&id).await)
 }
 
 async fn anchor_backlinks(State(db): State<Db>, Path(id): Path<String>) -> Json<ApiResponse<Vec<Backlink>>> {

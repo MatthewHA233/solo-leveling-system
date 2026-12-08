@@ -126,10 +126,33 @@ input:-webkit-autofill:focus {
 
 
 /* ── 主窗口里普通文字一律不发光：光只从"灯"里来（.ti-led 点阵读数）；系统时刻的元素加 .allow-glow 保留 ──
-   弹窗是 portal 到 body 的，躲得过 .app-shell，所以按「这页里有主窗口」整页生效（Fairy 等独立窗口不受影响） */
-body:has(.app-shell) *:not(.allow-glow, .allow-glow *, .ti-led) {
+   弹窗是 portal 到 body 的，躲得过 .app-shell，所以按「这页里有主窗口」整页生效（Fairy 等独立窗口不受影响）。
+   「有主窗口」用 body 上的类 has-app-shell 表示（App.tsx markAppShell 挂的），不要写成 body:has(.app-shell)：
+   那样页面上任何结点增减都会让整页样式重算，改一个字就要十几毫秒 */
+body.has-app-shell *:not(.allow-glow, .allow-glow *, .ti-led) {
   text-shadow: none !important;
 }
 
 /* 顶栏日期等文字按钮：悬停提亮 */
 .ui-icon-btn:hover:not(:disabled) { color: #E4E0DA !important; background: rgba(255,255,255,0.05) !important; }
+
+/* ── 通讯栏的摆法（components/chat-dock.tsx）：停靠 / 浮成对话框 / 收起 ── */
+/* 两颗摆法键和朗读键同一排、同一个样子（.ti-key）：排在朗读键前面。找不到那一排时才用 .chat-dock-keys 自己浮着 */
+.chat-dock-key { width: 30px; height: 30px; order: -1; flex-shrink: 0; }
+.chat-dock-keys { position: absolute; top: 9px; right: 54px; z-index: 82; display: inline-flex; gap: 6px; }
+/* 悬浮时：顶上一条能拖着走的把手（让开右边那几颗键），右下角一个拉大小的角 */
+.chat-drag { position: absolute; left: 0; right: 110px; top: 0; height: 40px; z-index: 81; cursor: default; touch-action: none; }
+.chat-resize {
+  position: absolute; right: 0; bottom: 0; width: 18px; height: 18px; z-index: 83; cursor: nwse-resize; touch-action: none;
+  background: linear-gradient(135deg, transparent 50%, rgba(255, 255, 255, 0.22) 50%, rgba(255, 255, 255, 0.22) 58%, transparent 58%, transparent 72%, rgba(255, 255, 255, 0.22) 72%, rgba(255, 255, 255, 0.22) 80%, transparent 80%);
+}
+/* 收起时右下角的小键 */
+.chat-launcher {
+  position: fixed; right: 16px; bottom: 16px; z-index: 900; width: 38px; height: 38px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: none; border-radius: 19px; cursor: pointer; color: #FF8A4C;
+  background: linear-gradient(180deg, #2B2925, #1B1A17);
+  box-shadow: 0 0 0 1px #080807, inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 6px 16px rgba(0, 0, 0, 0.55);
+  opacity: 0.78;
+}
+.chat-launcher:hover { opacity: 1; box-shadow: 0 0 0 1px rgba(255, 138, 76, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 6px 16px rgba(0, 0, 0, 0.55); }

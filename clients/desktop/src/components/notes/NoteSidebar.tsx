@@ -23,6 +23,7 @@ import type { NoteTree } from './use-note-tree'
 /** 两个固定入口的选中值（和页面 id 放在同一个「当前选中」里，前面带 @ 不会和页面 id 撞） */
 export const THOUGHTS_VIEW = '@thoughts'
 export const CONTEXTS_VIEW = '@contexts'
+export const DOCS_VIEW = '@ai-docs'
 
 /** 锚点一节里放几个最近添过锚点的领域、几个最近新建的锚点 */
 const RECENT_DOMAINS = 3
@@ -319,6 +320,7 @@ export default function NoteSidebar(props: NoteSidebarProps) {
         {([
           [THOUGHTS_VIEW, '想法卡片', <MessageSquareQuote key="i" size={14} />],
           [CONTEXTS_VIEW, '语境库·B站', <Library key="i" size={14} />],
+          [DOCS_VIEW, '本地笔记', <Library key="i" size={14} />],
         ] as const).map(([id, label, icon]) => (
           <div key={id} className="nt-row" data-selected={selectedId === id ? '1' : undefined}
             onClick={() => props.onSelect(id)}>

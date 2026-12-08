@@ -17,7 +17,7 @@ import {
   SideMenuController, SuggestionMenuController, useBlockNoteEditor, useComponentsContext, useCreateBlockNote, useEditorState,
   type DefaultReactSuggestionItem,
 } from '@blocknote/react'
-import { Columns2, Columns3, Columns4, Eraser, FilePlus2, FileText, Hash, Lightbulb, MessageSquareQuote, Plus, Quote } from 'lucide-react'
+import { CircleHelp, Columns2, Columns3, Columns4, Eraser, FilePlus2, FileText, Hash, Lightbulb, MessageSquareQuote, Plus, Quote } from 'lucide-react'
 import { fetchNotePage, resolveNoteAssetUrl, updateNotePage, uploadNoteAsset, type NotePageMeta } from '../../../lib/notes-api'
 import MoveToPicker from '../MoveToPicker'
 import { ancestorsOf, blocksToText, pageTitle } from '../note-model'
@@ -53,6 +53,8 @@ const NOTE_DICTIONARY = {
     ...zh.placeholders,
     default: '输入文字；按 / 插入块，@ 链接页面，# 引用锚点',
     anchorSentence: '写一句锚点句',
+    topic: '问一个问题，比如「它是什么」',
+    rawMd: '',
     transcriptLine: '',
   },
 }
@@ -170,7 +172,15 @@ export default function NoteEditor({ pageId, pageKind, initialContent, readOnly,
       icon: <Quote size={18} />,
       onItemClick: () => { insertOrUpdateBlockForSlashMenu(editor, { type: 'anchorSentence' }) },
     }
-    const anchorItems = pageKind === 'anchor' ? [sentence, thought] : [thought]
+    const topic: DefaultReactSuggestionItem = {
+      title: '话题',
+      subtext: '一个问句，底下挂回答它的锚点句，还能再拆出更细的问句',
+      aliases: ['topic', 'question', 'huati', 'ht', 'wenti', 'wt', '话题', '问题', '问句'],
+      group: '锚点与批注',
+      icon: <CircleHelp size={18} />,
+      onItemClick: () => { insertOrUpdateBlockForSlashMenu(editor, { type: 'topic' }) },
+    }
+    const anchorItems = pageKind === 'anchor' ? [topic, sentence, thought] : [thought]
     return filterSuggestionItems([...items, ...anchorItems, subPage, ...columnItems], query)
   }, [editor, createChildFromSlash, pageKind])
 

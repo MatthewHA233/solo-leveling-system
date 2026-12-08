@@ -4,24 +4,101 @@
 //   · 一个领域：一张从左往右长的树状图。根是领域，往右是下级锚点，一层一层挂下去。
 //     锚点后面排着它底下的每一句锚点句；句子后面的小数字 = 几处原文引用了这一句，点它看那些原文。
 //     每个结点上标着它连着几个语境：自己的加上底下每一层的，子结点连上了哪个语境，父结点就跟着连上。
-//     像思维导图那样操作：点一下选中，双击改名，Tab 加下一级，回车加同级，Delete 删掉，按住拖到别处。
+//     像思维导图那样操作：点一下选中，双击改名，Tab 加下一级，回车加同级，Delete 删掉，按住拖到别处；
+//     方向键在结点之间走，空格收起 / 展开；画布能拖着挪、滚轮滚、Ctrl + 滚轮缩放（use-map-stage.ts），连线是曲线。
 //     锚点右边的小箭头 = 打开它的页面。
 //   · 全部领域：最上面一行是还没归领域的锚点（拖到下面某张卡片上 = 归进那个领域；拖到另一个上 = 挂到它底下），
 //     下面每个领域一张卡片（最近添过锚点的排前面）。
 //   锚点会非常多，所以左栏不再一行一个地列，全貌在这里看。
 // ══════════════════════════════════════════════
 
-import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { ArrowUpRight, CopyPlus, FolderInput, FolderPlus, Hash, Library, MoreHorizontal, Network, PenLine, Plus, Trash2 } from 'lucide-react'
+import { useEffect, useMemo, useState, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import { ArrowUpRight, ChevronRight, CircleHelp, CopyPlus, CornerDownRight, FolderInput, FolderPlus, Hash, Minus, MoreHorizontal, Network, PenLine, Plus, Scan, Sprout, TextSearch, Trash2 } from 'lucide-react'
 import { fetchAnchorSentences, type AnchorSentence, type NotePageKind, type NotePageMeta } from '../../lib/notes-api'
-import { anchorsUnder, contextsUnder, domainsByRecency, looseAnchors, mapViewId, type AnchorRefs } from './anchor-domains'
+import { anchorsUnder, domainsByRecency, looseAnchors, mapViewId, type AnchorRefs } from './anchor-domains'
 import LoosePlacement from './LoosePlacement'
+import MentionDrawer from './MentionDrawer'
+import { addOutlineBlock, fetchOutline, removeOutlineBlock, retitleOutlineBlock, setOutlineYields, type OutlineKind, type OutlineNode } from './anchor-outline'
+import { asSentenceCategory, SENTENCE_CATEGORY_COLOR } from './note-visuals'
 import MoveToPicker from './MoveToPicker'
 import SentenceRefs from './SentenceRefs'
+import SentenceYields from './SentenceYields'
 import { NOTES_INDEX_CHANGED_EVENT } from './notes-store'
 import { pageTitle, resolveDrop, subtreeIds, zoneFromOffset, type DropZone } from './note-model'
 import PopMenu, { type PopMenuEntry } from './PopMenu'
 import type { NoteTree } from './use-note-tree'
+import { MAX_ZOOM, MIN_ZOOM, useMapStage } from './use-map-stage'
+
+/** 收起来的结点记在这台电脑上 */
+const COLLAPSED_KEY = 'notes.domain-map.collapsed'
+
+function loadCollapsed(): ReadonlySet<string> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? '[]') as unknown
+    return new Set(Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [])
+  } catch {
+    return new Set()
+  }
+}
+
+const isAnchorish = (p: NotePageMeta) => p.kind === 'anchor' || p.kind === 'alias'
+
+// 图上一个话题 / 一条锚点句的选中值：b|锚点 id|块 id（锚点自己的选中值就是它的页面 id）
+const blockKey = (anchorId: string, blockId: string) => `b|${anchorId}|${blockId}`
+function parseBlockKey(key: string | null): { anchorId: string; blockId: string } | null {
+  const parts = (key ?? '').split('|')
+  return parts.length === 3 && parts[0] === 'b' ? { anchorId: parts[1], blockId: parts[2] } : null
+}
+function findOutline(nodes: readonly OutlineNode[], id: string): OutlineNode | null {
+  for (const n of nodes) {
+    if (n.id === id) return n
+    const inner = findOutline(n.kids, id)
+    if (inner) return inner
+  }
+  return null
+}
+
+/** 正在图上写的新一项：挂在哪个锚点的哪一块底下（parent 是 null = 直接挂在锚点上） */
+interface Draft {
+  readonly anchorId: string
+  readonly parent: string | null
+  readonly kind: OutlineKind
+}
+
+const DRAFT_PLACEHOLDER: Readonly<Record<OutlineKind, string>> = { topic: '问一个问题，回车记下', sentence: '写一句，回车记下' }
+
+/** 图上就地写字的那个框：回车 / 失焦记下，Esc 不要了 */
+function MapInput({ initial, placeholder, wide, onDone }: {
+  readonly initial: string
+  readonly placeholder: string
+  readonly wide?: boolean
+  readonly onDone: (text: string | null) => void
+}) {
+  // Esc 之后还会来一次失焦，只认第一次
+  let done = false
+  const finish = (text: string | null) => { if (!done) { done = true; onDone(text) } }
+  return (
+    <input
+      autoFocus
+      className="nt-inline-input dm-rename"
+      data-wide={wide ? '1' : undefined}
+      defaultValue={initial}
+      placeholder={placeholder}
+      spellCheck={false}
+      onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      onPointerDown={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation()
+        if (e.nativeEvent.isComposing) return
+        if (e.key === 'Escape') finish(null)
+        if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); finish(e.currentTarget.value) }
+      }}
+      onBlur={(e) => finish(e.currentTarget.value)}
+    />
+  )
+}
 
 /** 「全部领域」那一页的选中值 */
 export const DOMAINS_VIEW = '@domains'
@@ -36,6 +113,8 @@ interface DomainViewProps {
   readonly onOpen: (id: string) => void
   readonly onCreate: (parentId: string | null, kind?: NotePageKind) => Promise<string | null>
   readonly onTrash: (id: string) => void
+  /** 笔记最上面那条顶条：给了就把「全部领域 › 这个领域」和几颗键放进去，和别的页面共用同一条；没给就画在自己这一页里 */
+  readonly topbarHost?: HTMLElement | null
 }
 
 type Picking = { readonly mode: 'alias' | 'move'; readonly pageId: string; readonly rect: DOMRect }
@@ -46,13 +125,12 @@ export default function DomainView(props: DomainViewProps) {
   const [renaming, setRenaming] = useState<string | null>(null)
   const [picking, setPicking] = useState<Picking | null>(null)
   // 正在看哪个结点连着的语境
-  const [ctxMenu, setCtxMenu] = useState<{ ids: readonly string[]; anchor: HTMLElement } | null>(null)
   // 全部领域那一页：正在拖哪个还没归领域的锚点、悬在哪张卡片上
   const [dragId, setDragId] = useState<string | null>(null)
   const [dropId, setDropId] = useState<string | null>(null)
 
   // 正在看哪一句的引用原文
-  const [refsPop, setRefsPop] = useState<{ anchorId: string; sentenceId: string; word: string; el: HTMLElement } | null>(null)
+  const [refsPop, setRefsPop] = useState<{ anchorId: string; sentenceId?: string; word: string; el: HTMLElement } | null>(null)
 
   // 这个领域里每个锚点底下写了哪些锚点句（树状图上排在锚点后面）。进来读一次，哪一页存了正文再读
   const anchorIds = useMemo(() => {
@@ -64,20 +142,33 @@ export default function DomainView(props: DomainViewProps) {
   const [sentences, setSentences] = useState<ReadonlyMap<string, readonly AnchorSentence[]>>(new Map())
   // 句子读回来之前不画空心，免得整张图先空心再变实
   const [sentencesReady, setSentencesReady] = useState(false)
+  // 每个锚点底下的话题和锚点句（一棵小树），图上排在锚点后面
+  const [outlines, setOutlines] = useState<ReadonlyMap<string, readonly OutlineNode[]>>(new Map())
+  const [draft, setDraft] = useState<Draft | null>(null)
+  const [editingBlock, setEditingBlock] = useState<string | null>(null)
+  const [mapError, setMapError] = useState<string | null>(null)
+  // 正在给哪一句添「产生了哪个词」：打字的框浮在那一格旁边
+  const [yieldFor, setYieldFor] = useState<{ key: string; el: HTMLElement } | null>(null)
+  // 右边那一栏在看哪个锚点被提到的地方
+  const [mentionsFor, setMentionsFor] = useState<string | null>(null)
+  useEffect(() => { setMentionsFor(null) }, [domainId])
   useEffect(() => {
     if (!anchorIds) return
     let alive = true
     let timer: number | null = null
     const load = async () => {
       const out = new Map<string, readonly AnchorSentence[]>()
+      const trees = new Map<string, readonly OutlineNode[]>()
       await Promise.all(anchorIds.split('|').map(async (id) => {
         try {
-          out.set(id, (await fetchAnchorSentences(id)).filter((x) => x.text.trim() !== ''))
+          const [list, outline] = await Promise.all([fetchAnchorSentences(id), fetchOutline(id)])
+          out.set(id, list.filter((x) => x.text.trim() !== ''))
+          trees.set(id, outline)
         } catch (e) {
           console.error('[Notes] 读锚点句失败', id, e)
         }
       }))
-      if (alive) { setSentences(out); setSentencesReady(true) }
+      if (alive) { setSentences(out); setOutlines(trees); setSentencesReady(true) }
     }
     const schedule = () => {
       if (timer != null) window.clearTimeout(timer)
@@ -104,15 +195,32 @@ export default function DomainView(props: DomainViewProps) {
   // ── 像思维导图那样操作 ──
   //   点一下 = 选中；双击或 F2 = 改名；Tab = 在它底下加一个；回车 = 在它后面加一个同级的；Delete = 移到回收站；
   //   按住拖：拖到另一个结点上 = 挂到它底下，拖到它的上沿 / 下沿 = 排到它前面 / 后面。
-    const [selected, setSelected] = useState<string | null>(null)
+  const [selected, setSelected] = useState<string | null>(null)
   const [nodeDrag, setNodeDrag] = useState<string | null>(null)
   const [nodeDrop, setNodeDrop] = useState<{ id: string; zone: DropZone } | null>(null)
-  const canvasRef = useRef<HTMLDivElement>(null)
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(loadCollapsed)
+  const toggleCollapsed = (id: string) => {
+    setCollapsed((cur) => {
+      const next = new Set(cur)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      try { localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next])) } catch { /* 记不下来就这次有效 */ }
+      return next
+    })
+  }
+  const expand = (id: string) => { if (collapsed.has(id)) toggleCollapsed(id) }
+  const layoutKey = useMemo(() => ({}), [tree.index, sentences, sentencesReady, outlines, draft, editingBlock, collapsed, renaming, domainId])
+  // 画布要等这棵树读到了才画出来：到那时再挂滚轮、再摆正（只看 domainId 的话，树还没读到时就挂过一次空的）
+  const stage = useMapStage(layoutKey, domainId && tree.index.byId.has(domainId) ? domainId : null)
+  const canvasRef = stage.canvasRef
+  // 选中的结点要看得见（方向键走出画布时跟过去）
+  useEffect(() => { if (selected) stage.reveal(selected) }, [selected, stage.reveal])
 
   const addChild = async (parent: NotePageMeta) => {
     if (parent.kind === 'alias') return
     const made = await tree.create(parent.id, { kind: 'anchor', title: '' })
     if (!made) return
+    expand(parent.id)
     setSelected(made.id)
     setRenaming(made.id)
   }
@@ -128,14 +236,82 @@ export default function DomainView(props: DomainViewProps) {
     setRenaming(made.id)
   }
 
+  // ── 图上的话题和锚点句 ──
+  const runOnMap = (work: () => Promise<void>) => {
+    work().then(() => setMapError(null)).catch((e: unknown) => setMapError(e instanceof Error ? e.message : String(e)))
+  }
+  const startDraft = (next: Draft) => {
+    expand(next.anchorId)
+    setDraft(next)
+  }
+  const commitDraft = (text: string | null) => {
+    const d = draft
+    setDraft(null)
+    canvasRef.current?.focus()
+    if (!d || !text || !text.trim()) return
+    runOnMap(async () => {
+      const id = await addOutlineBlock(d.anchorId, d.parent, d.kind, text)
+      setSelected(blockKey(d.anchorId, id))
+    })
+  }
+  const commitBlockText = (key: string, before: string, text: string | null) => {
+    setEditingBlock(null)
+    canvasRef.current?.focus()
+    const at = parseBlockKey(key)
+    if (!at || text == null || text.trim() === before.trim() || !text.trim()) return
+    runOnMap(() => retitleOutlineBlock(at.anchorId, at.blockId, text))
+  }
+
+  const onBlockKey = (e: KeyboardEvent<HTMLDivElement>, at: { anchorId: string; blockId: string }) => {
+    const node = findOutline(outlines.get(at.anchorId) ?? [], at.blockId)
+    if (!node) return
+    const isTopic = node.kind === 'topic'
+    if (e.key === 'Tab') { e.preventDefault(); if (isTopic) startDraft({ anchorId: at.anchorId, parent: at.blockId, kind: 'topic' }) }
+    else if (e.key === 'Enter') { e.preventDefault(); if (isTopic) startDraft({ anchorId: at.anchorId, parent: at.blockId, kind: 'sentence' }) }
+    else if (e.key === 'F2') { e.preventDefault(); setEditingBlock(blockKey(at.anchorId, at.blockId)) }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); setSelected(at.anchorId) }
+    else if (e.key === 'Delete' || e.key === 'Backspace') {
+      e.preventDefault()
+      setSelected(at.anchorId)
+      runOnMap(() => removeOutlineBlock(at.anchorId, at.blockId))
+    }
+  }
+
   const onCanvasKey = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (renaming || e.nativeEvent.isComposing) return
+    if (renaming || draft || editingBlock || e.nativeEvent.isComposing) return
+    const block = parseBlockKey(selected)
+    if (block) { onBlockKey(e, block); return }
     const node = selected ? tree.index.byId.get(selected) : undefined
     if (!node) return
+    if (e.key === 'm' || e.key === 'M') {
+      e.preventDefault()
+      const anchorId = node.kind === 'alias' ? node.aliasOf : node.id
+      if (anchorId) setMentionsFor((cur) => (cur === anchorId ? null : anchorId))
+      return
+    }
+    if ((e.key === 'q' || e.key === 'Q') && node.kind === 'anchor') {
+      e.preventDefault()
+      startDraft({ anchorId: node.id, parent: null, kind: 'topic' })
+      return
+    }
     const isRoot = node.id === domainId
     if (e.key === 'Tab') { e.preventDefault(); void addChild(node) }
     else if (e.key === 'Enter') { e.preventDefault(); void (isRoot ? addChild(node) : addSibling(node)) }
     else if (e.key === 'F2') { e.preventDefault(); if (node.kind !== 'alias') setRenaming(node.id) }
+    else if (e.key === ' ') { e.preventDefault(); if (!isRoot) toggleCollapsed(node.id) }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); if (!isRoot && node.parentId) setSelected(node.parentId) }
+    else if (e.key === 'ArrowRight') {
+      e.preventDefault()
+      const first = (tree.index.children.get(node.id) ?? []).find(isAnchorish)
+      if (first) { expand(node.id); setSelected(first.id) }
+    }
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault()
+      if (isRoot) return
+      const siblings = (tree.index.children.get(node.parentId) ?? []).filter(isAnchorish)
+      const next = siblings[siblings.findIndex((x) => x.id === node.id) + (e.key === 'ArrowUp' ? -1 : 1)]
+      if (next) setSelected(next.id)
+    }
     else if ((e.key === 'Delete' || e.key === 'Backspace') && !isRoot) {
       e.preventDefault()
       setSelected(node.parentId)
@@ -187,23 +363,129 @@ export default function DomainView(props: DomainViewProps) {
     ]
   }
 
+  const renderDraft = (d: Draft, fromKey: string): ReactNode => (
+    <div key="draft" className="dm-kid" data-from={fromKey}>
+      <div className="dm-branch">
+        <div className="dm-node" data-kind={d.kind} data-draft="1">
+          {d.kind === 'topic' && <span className="dm-node-icon dm-topic-mark"><CircleHelp size={13} /></span>}
+          <MapInput initial="" placeholder={DRAFT_PLACEHOLDER[d.kind]} wide={d.kind === 'sentence'} onDone={commitDraft} />
+        </div>
+      </div>
+    </div>
+  )
+
+  // 一个话题 / 一条锚点句，连同它底下挂着的
+  const renderOutline = (anchorId: string, node: OutlineNode, fromKey: string): ReactNode => {
+    const key = blockKey(anchorId, node.id)
+    const isTopic = node.kind === 'topic'
+    const drafting = draft != null && draft.anchorId === anchorId && draft.parent === node.id
+    const below = node.kids.length + (drafting ? 1 : 0)
+    const folded = below > 0 && !drafting && collapsed.has(key)
+    const refs = isTopic ? 0 : (sentences.get(anchorId) ?? []).find((x) => x.blockId === node.id)?.refs ?? 0
+    return (
+      <div key={key} className="dm-kid" data-from={fromKey}>
+        <div className="dm-branch">
+          <div
+            className="dm-node"
+            data-nid={key}
+            data-kind={node.kind}
+            data-yield-to={node.yields.length > 0 ? node.yields.join(',') : undefined}
+            data-selected={selected === key ? '1' : undefined}
+            style={isTopic ? undefined : { ['--cat' as string]: SENTENCE_CATEGORY_COLOR[asSentenceCategory(node.category)] }}
+            onClick={() => { setSelected(key); canvasRef.current?.focus() }}
+            onDoubleClick={() => setEditingBlock(key)}
+          >
+            {isTopic && <span className="dm-node-icon dm-topic-mark"><CircleHelp size={13} /></span>}
+            {editingBlock === key ? (
+              <MapInput initial={node.text} placeholder={DRAFT_PLACEHOLDER[node.kind]} wide={!isTopic}
+                onDone={(text) => commitBlockText(key, node.text, text)} />
+            ) : (
+              <span className="dm-block-text" data-untitled={node.text ? undefined : '1'}>
+                {node.text || (isTopic ? '还没写的问题' : '还没写的一句')}
+              </span>
+            )}
+            {refs > 0 && (
+              <button type="button" className="dm-num" aria-label={`${refs} 处原文引用了这一句`} data-tip="看引用这一句的原文"
+                onClick={(e) => { e.stopPropagation(); setRefsPop({ anchorId, sentenceId: node.id, word: pageTitle(tree.index.byId.get(anchorId)), el: e.currentTarget }) }}>
+                {refs}
+              </button>
+            )}
+            <span className="dm-keys">
+            {isTopic && (
+              <>
+                <button type="button" className="nt-row-key dm-node-key" aria-label="在这个问题底下写一句" data-tip="写一句回答它（回车）"
+                  onClick={(e) => { e.stopPropagation(); setSelected(key); startDraft({ anchorId, parent: node.id, kind: 'sentence' }) }}>
+                  <Plus size={12} />
+                </button>
+                <button type="button" className="nt-row-key dm-node-key" aria-label="把这个问题拆细" data-tip="拆细：再问一个更小的问题（Tab）"
+                  onClick={(e) => { e.stopPropagation(); setSelected(key); startDraft({ anchorId, parent: node.id, kind: 'topic' }) }}>
+                  <CornerDownRight size={12} />
+                </button>
+              </>
+            )}
+            {!isTopic && (
+              <button type="button" className="nt-row-key dm-node-key" aria-label="这一句产生了哪个词" data-tip="这一句产生了哪个词"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setSelected(key)
+                  const el = e.currentTarget.closest<HTMLElement>('.dm-node')
+                  if (el) setYieldFor({ key, el })
+                }}>
+                <Sprout size={12} />
+              </button>
+            )}
+            <button type="button" className="nt-row-key dm-node-key" aria-label="到锚点页里看这一块" data-tip="到锚点页里看"
+              onClick={(e) => { e.stopPropagation(); props.onOpen(anchorId) }}>
+              <ArrowUpRight size={12} />
+            </button>
+            </span>
+            {!isTopic && editingBlock !== key && (
+              <span className="dm-yields" onDoubleClick={(e) => e.stopPropagation()}>
+                <SentenceYields homeAnchorId={anchorId} yields={node.yields} editable
+                  pop={{ anchor: yieldFor?.key === key ? yieldFor.el : null, onClose: () => setYieldFor(null) }}
+                  onChange={(ids) => runOnMap(() => setOutlineYields(anchorId, node.id, ids))} />
+              </span>
+            )}
+            {below > 0 && !drafting && (
+              <button type="button" className="dm-fold" data-folded={folded ? '1' : undefined}
+                aria-label={folded ? `展开底下的 ${below} 项` : '收起底下的'}
+                onClick={(e) => { e.stopPropagation(); toggleCollapsed(key) }}>
+                {folded ? below : <Minus size={9} strokeWidth={3} />}
+              </button>
+            )}
+          </div>
+          {below > 0 && !folded && (
+            <div className="dm-kids">
+              {node.kids.map((k) => renderOutline(anchorId, k, key))}
+              {drafting && draft && renderDraft(draft, key)}
+            </div>
+          )}
+        </div>
+      </div>
+    )
+  }
+
   const renderNode = (page: NotePageMeta, isRoot: boolean): ReactNode => {
     // 分身：画成它指向的那个锚点；锚点不在了这一格就不画
     const target = page.kind === 'alias' ? tree.index.byId.get(page.aliasOf ?? '') : undefined
     if (page.kind === 'alias' && !target) return null
     const shown = target ?? page
-    const kids = target ? [] : (tree.index.children.get(page.id) ?? [])
-      .filter((k) => k.kind === 'anchor' || k.kind === 'alias')
+    const kids = target ? [] : (tree.index.children.get(page.id) ?? []).filter(isAnchorish)
     const refs = shown.kind === 'anchor' ? props.anchorRefs.get(shown.id) ?? 0 : 0
     // 连着的语境：自己的加上底下每一层的（子结点连上了，父结点跟着连上）
-    const contexts = contextsUnder(page, tree.index, props.anchorContexts).filter((id) => tree.index.byId.has(id))
     const untitled = !shown.title.trim()
     // 这个锚点底下的锚点句：排在它后面，和下级锚点并排
     const own = shown.kind === 'anchor' ? sentences.get(shown.id) ?? [] : []
+    // 话题和锚点句：只画在锚点自己那一格后面，分身那一格不重复画
+    const outline = page.kind === 'anchor' ? outlines.get(page.id) ?? [] : []
+    const drafting = draft != null && draft.anchorId === page.id && draft.parent == null
+    const below = kids.length + outline.length + (drafting ? 1 : 0)
+    const folded = !isRoot && below > 0 && !drafting && collapsed.has(page.id)
     return (
       <div key={page.id} className="dm-branch">
         <div
           className="dm-node"
+          data-nid={page.id}
           data-hollow={sentencesReady && own.length === 0 ? '1' : undefined}
           data-root={isRoot ? '1' : undefined}
           data-has-kids={kids.length + own.length > 0 ? '1' : undefined}
@@ -256,11 +538,23 @@ export default function DomainView(props: DomainViewProps) {
             </span>
           )}
           {target && <span className="nt-alias-mark">分身</span>}
-          {refs > 0 && <span className="nt-count">{refs}</span>}
-          {contexts.length > 0 && (
-            <button type="button" className="dm-ctx" aria-label={`连着 ${contexts.length} 个语境`}
-              onClick={(e) => { e.stopPropagation(); setCtxMenu({ ids: contexts, anchor: e.currentTarget }) }}>
-              <Library size={11} />{contexts.length}
+          {refs > 0 && (
+            <button type="button" className="dm-num" aria-label={`${refs} 处原文引用了这个锚点`} data-tip="看引用它的原文"
+              onClick={(e) => { e.stopPropagation(); setRefsPop({ anchorId: shown.id, word: pageTitle(shown), el: e.currentTarget }) }}>
+              {refs}
+            </button>
+          )}
+          <span className="dm-keys">
+          {page.kind === 'anchor' && (
+            <button type="button" className="nt-row-key dm-node-key" aria-label="在这个锚点底下问一个问题" data-tip="问一个问题（Q）"
+              onClick={(e) => { e.stopPropagation(); setSelected(page.id); startDraft({ anchorId: page.id, parent: null, kind: 'topic' }) }}>
+              <CircleHelp size={12} />
+            </button>
+          )}
+          {shown.kind === 'anchor' && (
+            <button type="button" className="nt-row-key dm-node-key" aria-label="看全部页面里提到它的地方" data-tip="看哪里提到了它（M）"
+              onClick={(e) => { e.stopPropagation(); setSelected(page.id); setMentionsFor(shown.id) }}>
+              <TextSearch size={12} />
             </button>
           )}
           <button type="button" className="nt-row-key dm-node-key" aria-label="打开这个锚点的页面"
@@ -272,27 +566,20 @@ export default function DomainView(props: DomainViewProps) {
             onClick={(e) => { e.stopPropagation(); setMenu({ page, anchor: e.currentTarget }) }}>
             <MoreHorizontal size={12} />
           </button>
+          </span>
+          {!isRoot && below > 0 && (
+            <button type="button" className="dm-fold" data-folded={folded ? '1' : undefined}
+              aria-label={folded ? `展开底下的 ${below} 项` : '收起底下的'}
+              onClick={(e) => { e.stopPropagation(); toggleCollapsed(page.id) }}>
+              {folded ? below : <Minus size={9} strokeWidth={3} />}
+            </button>
+          )}
         </div>
-        {kids.length + own.length > 0 && (
+        {below > 0 && !folded && (
           <div className="dm-kids">
-            {own.map((sentence) => (
-              <div key={`s:${page.id}:${sentence.blockId}`} className="dm-kid">
-                <div className="dm-sentence">
-                  <button type="button" className="dm-sentence-text" data-tip="打开这一句所在的锚点页"
-                    onClick={() => props.onOpen(shown.id)}>
-                    {sentence.text}
-                  </button>
-                  {sentence.refs > 0 && (
-                    <button type="button" className="dm-sentence-refs" aria-label={`${sentence.refs} 处原文引用了这一句`}
-                      data-tip="看引用这一句的原文"
-                      onClick={(e) => setRefsPop({ anchorId: shown.id, sentenceId: sentence.blockId, word: pageTitle(shown), el: e.currentTarget })}>
-                      {sentence.refs}
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))}
-            {kids.map((k) => <div key={k.id} className="dm-kid">{renderNode(k, false)}</div>)}
+            {outline.map((n) => renderOutline(page.id, n, page.id))}
+            {drafting && draft && renderDraft(draft, page.id)}
+            {kids.map((k) => <div key={k.id} className="dm-kid" data-from={page.id}>{renderNode(k, false)}</div>)}
           </div>
         )}
       </div>
@@ -303,15 +590,6 @@ export default function DomainView(props: DomainViewProps) {
     <>
       {menu && (
         <PopMenu anchor={menu.anchor} placement="bottom-start" onClose={() => setMenu(null)} items={menuItems(menu.page, menu.anchor)} />
-      )}
-      {ctxMenu && (
-        <PopMenu anchor={ctxMenu.anchor} placement="bottom-start" onClose={() => setCtxMenu(null)}
-          items={ctxMenu.ids.slice(0, 30).map((id) => ({
-            key: id,
-            label: pageTitle(tree.index.byId.get(id)),
-            icon: Library,
-            onSelect: () => props.onOpen(id),
-          }))} />
       )}
       {refsPop && (
         <SentenceRefs anchorId={refsPop.anchorId} sentenceId={refsPop.sentenceId} word={refsPop.word}
@@ -334,6 +612,11 @@ export default function DomainView(props: DomainViewProps) {
     </>
   )
 
+  /** 标题和几颗键：放进笔记共用的顶条；没有顶条可放时画在这一页自己的最上面 */
+  const inBar = (content: ReactNode): ReactNode => (props.topbarHost
+    ? createPortal(content, props.topbarHost)
+    : <header className="nt-library-head dm-own-head">{content}</header>)
+
   // ── 一个领域：树状图 ──
   const domain = domainId ? tree.index.byId.get(domainId) : undefined
   if (domain) {
@@ -342,25 +625,54 @@ export default function DomainView(props: DomainViewProps) {
     const aliases = all.length - own
     return (
       <div className="dm-page">
-        <header className="nt-library-head">
-          <button type="button" className="dm-back" onClick={() => props.onOpen(DOMAINS_VIEW)}>全部领域</button>
-          <div className="nt-thoughts-title">{domain.title.trim() || '未命名领域'}</div>
-          <span className="nt-kind-note">{own} 个锚点{aliases > 0 ? ` · ${aliases} 个分身` : ''}</span>
-          <span style={{ flex: 1 }} />
-          <button type="button" className="ti-key nt-foot-key" onClick={() => props.onOpen(domain.id)}>
-            <ArrowUpRight size={13} />它自己的锚点页
-          </button>
-          <button type="button" className="ti-key ti-key-primary nt-foot-key" onClick={() => { void addChild(domain) }}>
-            <Plus size={13} />新建锚点
-          </button>
-        </header>
-        <div className="dm-canvas" ref={canvasRef} tabIndex={0} onKeyDown={onCanvasKey}
-          onClick={(e) => { if (e.target === e.currentTarget) setSelected(null) }}>
-          <div className="dm-hint">点一下选中 · 双击改名 · Tab 加下一级 · 回车加同级 · Delete 删掉 · 按住拖动</div>
-          {renderNode(domain, true)}
+        {inBar(
+          <>
+            <div className="nt-crumbs">
+              <span className="nt-crumb-wrap">
+                <button type="button" className="nt-crumb" onClick={() => props.onOpen(DOMAINS_VIEW)}>
+                  <span className="nt-crumb-title">全部领域</span>
+                </button>
+                <ChevronRight size={12} className="nt-crumb-sep" />
+              </span>
+              <span className="nt-crumb" data-current="1">
+                <span className="nt-crumb-icon"><Network size={12} /></span>
+                <span className="nt-crumb-title">{domain.title.trim() || '未命名领域'}</span>
+              </span>
+              <span className="nt-kind-note nt-bar-note">{own} 个锚点{aliases > 0 ? ` · ${aliases} 个分身` : ''}</span>
+            </div>
+          </>,
+        )}
+        <div className="dm-hint" data-tip="锚点：Tab 加下一级，回车加同级，Q 问一个问题，M 看哪里提到了它。问题：Tab 拆细，回车写一句。都能：双击改字，Delete 删掉，方向键走动，空格收起。拖空白处挪画布，Ctrl + 滚轮缩放。">Tab 下级 · 回车 同级 · Q 提问 · M 提到 · 双击改字</div>
+        {mapError && <div className="nt-float-error">{mapError}</div>}
+        <div className="dm-work">
+        <div className="dm-canvas" ref={canvasRef} tabIndex={0} onKeyDown={onCanvasKey} onPointerDown={stage.onPanStart}
+          onClick={(e) => { if (!(e.target as HTMLElement).closest('.dm-node, .dm-sentence, button')) setSelected(null) }}>
+          <div className="dm-stage" ref={stage.stageRef}>
+            <svg className="dm-links" width={stage.size.w} height={stage.size.h} aria-hidden>
+              <defs>
+                <marker id="dm-yield-tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+                  <path d="M 0 0 L 8 4 L 0 8 z" className="dm-yield-tip" />
+                </marker>
+              </defs>
+              {stage.links.map((d, i) => <path key={i} d={d} />)}
+              {stage.yieldLinks.map((d, i) => <path key={`y${i}`} d={d} className="dm-yield" markerEnd="url(#dm-yield-tip)" />)}
+            </svg>
+            {renderNode(domain, true)}
+          </div>
           {all.length === 0 && (tree.index.children.get(domain.id) ?? []).length === 0 && (
-            <div className="nt-thoughts-empty">这个领域里还没有锚点。点右上角新建，或者在别的锚点上选「挪到别的领域」。</div>
+            <div className="dm-canvas-empty">这个领域里还没有锚点。选中它按 Tab，在它底下加第一个。</div>
           )}
+          <div className="dm-zoom">
+            <button type="button" className="dm-zoom-key" aria-label="缩小" disabled={stage.zoom <= MIN_ZOOM} onClick={() => stage.zoomBy(1 / 1.25)}><Minus size={12} /></button>
+            <canvas className="dm-zoom-read" aria-label={`缩放 ${Math.round(stage.zoom * 100)}%，点一下回到 100%`} data-tip="点一下回到 100%"
+              onClick={() => stage.zoomBy(1 / stage.zoom)} />
+            <button type="button" className="dm-zoom-key" aria-label="放大" disabled={stage.zoom >= MAX_ZOOM} onClick={() => stage.zoomBy(1.25)}><Plus size={12} /></button>
+            <button type="button" className="dm-zoom-key" aria-label="整棵放进来" data-tip="整棵放进来" onClick={stage.fit}><Scan size={12} /></button>
+          </div>
+        </div>
+        {mentionsFor && tree.index.byId.has(mentionsFor) && (
+          <MentionDrawer anchorId={mentionsFor} title={pageTitle(tree.index.byId.get(mentionsFor))} onClose={() => setMentionsFor(null)} />
+        )}
         </div>
         {overlays}
       </div>
@@ -372,14 +684,17 @@ export default function DomainView(props: DomainViewProps) {
   const loose = looseAnchors(tree.index, props.anchorRefs)
   return (
     <div className="dm-page">
-      <header className="nt-library-head">
-        <div className="nt-thoughts-title">锚点目录</div>
-        <span className="nt-kind-note">{domains.length} 个领域 · {tree.pages.filter((p) => p.kind === 'anchor').length} 个锚点</span>
-        <span style={{ flex: 1 }} />
-        <button type="button" className="ti-key ti-key-primary nt-foot-key" onClick={() => { void createDomain() }}>
-          <FolderPlus size={13} />新建领域
-        </button>
-      </header>
+      {inBar(
+        <>
+          <div className="nt-crumbs">
+            <span className="nt-crumb" data-current="1"><span className="nt-crumb-title">全部领域</span></span>
+            <span className="nt-kind-note nt-bar-note">{domains.length} 个领域 · {tree.pages.filter((p) => p.kind === 'anchor').length} 个锚点</span>
+          </div>
+          <button type="button" className="ti-key ti-key-primary nt-foot-key nt-bar-key" onClick={() => { void createDomain() }}>
+            <FolderPlus size={13} />新建领域
+          </button>
+        </>,
+      )}
       {loose.length > 0 && (
         <div className="dm-loose">
           <div className="dm-loose-head">

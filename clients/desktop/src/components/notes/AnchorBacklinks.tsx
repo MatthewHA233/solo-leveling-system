@@ -1,4 +1,5 @@
-// 锚点页正文下面的「引用」：别的页面里哪些地方指向了这个锚点，按来源页面分组。
+// 锚点页正文下面的「引用」：别的页面里指向了这个锚点、但还没点到哪一句的地方，按来源页面分组。
+//   点到了某一句的引用不在这里：它排在那一句的下面（SentenceRefList.tsx）。
 //   引用在批注里：列你的批注和它涂上的那片原文；不在批注里：列那一块的文字。点一条跳回原处。
 
 import AnchorWordText from './AnchorWordText'
@@ -59,10 +60,15 @@ export default function AnchorBacklinks({ anchorId, refreshKey, sentences }: {
     return () => { alive = false }
   }, [anchorId, refreshKey, externalTick])
 
+  // 点到了一条还在的句子的：排在那一句下面，这里不重复列
+  const live = useMemo(() => new Set(sentences.map((s) => s.blockId)), [sentences])
+  const loose = useMemo(() => (links ?? []).filter((l) => !l.sentenceId || !live.has(l.sentenceId)), [links, live])
+  const pinned = (links?.length ?? 0) - loose.length
+
   const groups = useMemo<Group[]>(() => {
     const out: Group[] = []
     const at = new Map<string, number>()
-    for (const link of links ?? []) {
+    for (const link of loose) {
       const i = at.get(link.pageId)
       if (i === undefined) {
         at.set(link.pageId, out.length)
@@ -72,7 +78,7 @@ export default function AnchorBacklinks({ anchorId, refreshKey, sentences }: {
       }
     }
     return out
-  }, [links])
+  }, [loose])
 
   // 引用的原文里，这个锚点的词照正文里的样子高亮
   const word = pageTitle(useNotePagesMap().get(anchorId))
@@ -81,13 +87,16 @@ export default function AnchorBacklinks({ anchorId, refreshKey, sentences }: {
   return (
     <section className="nt-backlinks">
       <div className="nt-section nt-backlinks-head">
-        <span className="nt-section-label">引用</span>
-        {links && links.length > 0 && <span className="nt-count">{links.length}</span>}
+        <span className="nt-section-label">还没点到哪一句的引用</span>
+        {loose.length > 0 && <span className="nt-count">{loose.length}</span>}
         <span className="pt-section-rule" />
       </div>
       {error && <div className="nt-float-error">{error}</div>}
       {links && links.length === 0 && (
-        <div className="nt-backlinks-empty">还没有地方用到这个锚点。在别的页面里选中这个词按 Ctrl+Shift+R，或者写的时候打 【【。</div>
+        <div className="nt-backlinks-empty">还没有地方用到这个锚点。在别的页面里选中这个词按 Ctrl+Shift+R，或者从下面的「提到」里引过来。</div>
+      )}
+      {links && loose.length === 0 && pinned > 0 && (
+        <div className="nt-backlinks-empty">{pinned} 处引用都点到了具体的一句，排在各自那一句的下面。</div>
       )}
       {groups.map((g) => (
         <div key={g.pageId} className="nt-bl-group">

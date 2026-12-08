@@ -1,4 +1,4 @@
-// 协议志 · 协议：纯函数（强度说明、时长选项、常用站点、有效时长）
+// 协议志 · 协议：纯函数（一局的强度说明、有效时长、网站写法）
 // 有效时长 = 局里的时间 ∩ 前台是白名单应用 ∩ 人不在空闲 / 离开；灰色项单独算（学习还是娱乐留给 AI 判断）
 
 import type { AllowEntry, LockSession, LockStrength } from '../../../lib/protocol-api'
@@ -10,24 +10,8 @@ export const STRENGTH_META: Readonly<Record<LockStrength, { readonly label: stri
   hard: { label: '硬', desc: '定好的时间到之前结束不了（必须定时）' },
 }
 
-export const DURATION_OPTIONS: ReadonlyArray<{ readonly minutes: number | null; readonly label: string }> = [
-  { minutes: null, label: '不限时' },
-  { minutes: 60, label: '1 小时' },
-  { minutes: 120, label: '2 小时' },
-  { minutes: 180, label: '3 小时' },
-  { minutes: 240, label: '4 小时' },
-]
+const DAY_SECONDS = 24 * 60 * 60
 
-/** 写代码常用的站点：一键加进白名单 */
-export const DEV_SITE_PRESET: readonly string[] = [
-  'github.com', 'claude.ai', 'anthropic.com', 'localhost', '127.0.0.1',
-  'stackoverflow.com', 'developer.mozilla.org', 'react.dev', 'tauri.app',
-  'docs.rs', 'crates.io', 'rust-lang.org', 'npmjs.com',
-]
-
-const DAY_SECONDS = 24 * 3600
-
-/** 后端时间串「YYYY-MM-DD HH:MM:SS」（本地时间） */
 export function parseLocalTime(s: string): Date {
   return new Date(s.slice(0, 19).replace(' ', 'T'))
 }
@@ -119,21 +103,6 @@ export function tallyFocus(day: Date, spans: readonly PerceptionSpan[], sessions
 }
 
 /** 把一项加进白名单（大小写不同也算重复） */
-export function addEntry(list: readonly AllowEntry[], rule: string): readonly AllowEntry[] {
-  const r = rule.trim()
-  if (!r || list.some((e) => e.rule.toLowerCase() === r.toLowerCase())) return list
-  return [...list, { rule: r, gray: false }]
-}
-
-export function removeEntry(list: readonly AllowEntry[], rule: string): readonly AllowEntry[] {
-  return list.filter((e) => e.rule !== rule)
-}
-
-export function toggleGray(list: readonly AllowEntry[], rule: string): readonly AllowEntry[] {
-  return list.map((e) => (e.rule === rule ? { ...e, gray: !e.gray } : e))
-}
-
-/** 用户贴进来的网址 → 域名（去协议、去 www.、去尾部斜杠）；本来就是域名 / 带路径的规则原样保留 */
 export function normalizeSiteInput(raw: string): string {
   const s = raw.trim()
   if (!s) return ''

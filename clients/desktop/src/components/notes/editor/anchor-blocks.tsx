@@ -5,7 +5,7 @@
 //   · 转录行：语境页里的一句转录，前面带时间，点了跳播
 
 import { useEffect, useState } from 'react'
-import { ArrowUpRight, History } from 'lucide-react'
+import { ArrowUpRight, History, ImagePlus } from 'lucide-react'
 import {
   fetchAnchorSentences, fetchSentenceVersions,
   type AnchorSentence, type SentenceVersion,
@@ -15,18 +15,25 @@ import { formatNoteTime, pageTitle } from '../note-model'
 import { NOTES_TRANSCRIPT_SEEK_EVENT, openNotePage, useAnchorSentenceInfo, useNotePagesMap } from '../notes-store'
 import { SENTENCE_CATEGORIES, SENTENCE_CATEGORY_COLOR, SENTENCE_CATEGORY_LABEL, type SentenceCategory } from '../note-visuals'
 import PopMenu from '../PopMenu'
+import SentenceRefList from '../SentenceRefList'
+import SentenceYields, { parseYields } from '../SentenceYields'
 import { AnchorMark } from './anchor-mark'
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 // ── 锚点句块 ──
 
-export function AnchorSentenceView({ blockId, category, editable, contentRef, onCategory }: {
+export function AnchorSentenceView({ blockId, category, editable, contentRef, onCategory, onAddPicture, yields, onYields }: {
   readonly blockId: string
   readonly category: SentenceCategory
   readonly editable: boolean
   readonly contentRef: (node: HTMLElement | null) => void
   readonly onCategory: (category: SentenceCategory) => void
+  /** 给这一句配一个画面：在它底下添一个图片块（有些句子是一种意象，光有字不够） */
+  readonly onAddPicture: () => void
+  /** 这一句产生了哪几个词（逗号隔开的锚点 id） */
+  readonly yields: string
+  readonly onYields: (ids: string[]) => void
 }) {
   const { pageId, info } = useAnchorSentenceInfo(blockId)
   const [catAnchor, setCatAnchor] = useState<HTMLElement | null>(null)
@@ -46,6 +53,12 @@ export function AnchorSentenceView({ blockId, category, editable, contentRef, on
         {SENTENCE_CATEGORY_LABEL[category]}
       </button>
       <div className="nt-sentence-body" ref={contentRef} />
+      {editable && (
+        <button type="button" className="nt-sentence-pic" contentEditable={false} onClick={onAddPicture}
+          aria-label="配一个画面" data-tip="配一个画面：在这一句底下放一张图">
+          <ImagePlus size={13} />
+        </button>
+      )}
       {version > 0 && (
         <button
           type="button"
@@ -57,6 +70,8 @@ export function AnchorSentenceView({ blockId, category, editable, contentRef, on
           <History size={11} />第 {version} 版{info && info.refs > 0 ? ` · ${info.refs} 处引用` : ''}
         </button>
       )}
+      {pageId && <SentenceYields homeAnchorId={pageId} yields={parseYields(yields)} editable={editable} onChange={onYields} />}
+      {pageId && <SentenceRefList anchorId={pageId} sentenceId={blockId} />}
       {catAnchor && (
         <PopMenu
           anchor={catAnchor}

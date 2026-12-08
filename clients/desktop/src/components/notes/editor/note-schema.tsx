@@ -22,6 +22,7 @@ import { AnchorRefChip, AnchorSentenceView, TranscriptLineView } from './anchor-
 import { columnBlockSpec, columnListBlockSpec } from './columns'
 import { anchorHlStyleSpec } from './anchor-highlight'
 import { IntentChip } from './intent-chip'
+import { TOPIC_BLOCK, TopicView } from './topic-block'
 import { CalloutView, MentionChip, PageLinkView } from './note-blocks'
 import { sentenceHlStyleSpec, THOUGHT_HL_STYLES, thoughtHlStyleSpecs, thoughtStyleSpec } from './thought-marks'
 
@@ -87,7 +88,8 @@ const pageMention = createReactInlineContentSpec(
 const createAnchorSentenceBlock = createReactBlockSpec(
   {
     type: 'anchorSentence',
-    propSchema: { category: { default: '', values: SENTENCE_CATEGORIES } },
+    // yields：这一句产生了哪几个词（逗号隔开的锚点 id），后端 notes_index.rs anchor_origins 按它反查
+    propSchema: { category: { default: '', values: SENTENCE_CATEGORIES }, yields: { default: '' } },
     content: 'inline',
   },
   {
@@ -98,6 +100,62 @@ const createAnchorSentenceBlock = createReactBlockSpec(
         editable={editor.isEditable}
         contentRef={contentRef}
         onCategory={(category) => editor.updateBlock(block, { props: { category } })}
+        yields={block.props.yields}
+        onYields={(ids) => editor.updateBlock(block, { props: { yields: ids.join(',') } })}
+        onAddPicture={() => appendChild(editor, block.id, 'image')}
+      />
+    ),
+  },
+)
+
+/** 在某个块底下（它的子块末尾）添一块，光标落进去 */
+function appendChild(editor: unknown, blockId: string, type: string): void {
+  // 这里拿到的 editor 是带着整份 schema 的类型，而 schema 正在本文件里定义（会绕成一圈），所以只按用到的形状取
+  const ed = editor as {
+    getBlock: (id: string) => { id: string; children: unknown[] } | undefined
+    updateBlock: (id: string, update: { children: unknown[] }) => unknown
+    setTextCursorPosition: (id: string, at: 'start' | 'end') => void
+    focus: () => void
+  }
+  const block = ed.getBlock(blockId)
+  if (!block) return
+  ed.updateBlock(blockId, { children: [...block.children, { type }] })
+  const added = ed.getBlock(blockId)?.children.at(-1) as { id: string } | undefined
+  if (!added) return
+  try { ed.setTextCursorPosition(added.id, 'end') } catch { /* 图片这类块里放不了光标，不要紧 */ }
+  ed.focus()
+}
+
+// 原样的 Markdown：本地笔记里那些这边不认识的写法（HTML、脚注、数学块、Obsidian 的注释块……）。
+// 不解释它，照原文摆着；改它就是改那几行原文。后端 notes_md.rs 读文件时生成它，写回文件时把字原样写出去。
+const createRawMdBlock = createReactBlockSpec(
+  {
+    type: 'rawMd',
+    propSchema: {},
+    content: 'inline',
+  },
+  {
+    render: ({ contentRef }) => (
+      <div className="nt-rawmd" data-tip="这一段是这边不认识的 Markdown 写法，照原文显示">
+        <div className="nt-rawmd-body" ref={contentRef} />
+      </div>
+    ),
+  },
+)
+
+const createTopicBlock = createReactBlockSpec(
+  {
+    type: TOPIC_BLOCK,
+    propSchema: {},
+    content: 'inline',
+  },
+  {
+    render: ({ block, editor, contentRef }) => (
+      <TopicView
+        editable={editor.isEditable}
+        contentRef={contentRef}
+        onAddSentence={() => appendChild(editor, block.id, 'anchorSentence')}
+        onSplit={() => appendChild(editor, block.id, TOPIC_BLOCK)}
       />
     ),
   },
@@ -157,6 +215,8 @@ export const noteSchema = BlockNoteSchema.create({
     callout: createCalloutBlock(),
     pageLink: createPageLinkBlock(),
     anchorSentence: createAnchorSentenceBlock(),
+    topic: createTopicBlock(),
+    rawMd: createRawMdBlock(),
     transcriptLine: createTranscriptLineBlock(),
     // 分栏：自己写的（见 columns.ts）
     columnList: columnListBlockSpec,

@@ -10,9 +10,11 @@ mod sync_auth;
 mod notes;
 mod notes_api;
 mod notes_index;
+mod notes_loose;
 mod jev;
 mod islands;
 mod protocol;
+mod protocol_charter;
 mod protocol_genesis;
 mod anthropic;
 mod anthropic_stream;
@@ -22,6 +24,8 @@ mod network;
 mod protocol_gray;
 mod protocol_watch;
 mod protocols_api;
+mod watch_rules;
+mod watch_schedule;
 mod sync_discovery;
 mod sync_engine;
 mod fish_tts;
@@ -1922,6 +1926,7 @@ pub fn run() {
                 let app_handle_for_startup = app_handle_for_api.clone();
                 // 协议志的锁：接着上次没结束的局 + 前台窗口白名单执行 + 定时局到点结束
                 protocol_watch::spawn_protocol_watcher(db_clone.clone(), app_handle_for_api.clone());
+                watch_schedule::spawn_rule_scheduler(db_clone.clone(), app_handle_for_api.clone());
                 // 灰色地带的 AI 判断（决策模型，模型库绑定）：独立循环，网络慢也不耽误拦截
                 protocol_gray::spawn_gray_judge(db_clone.clone(), app_handle_for_api.clone());
                 tauri::async_runtime::spawn(async move {

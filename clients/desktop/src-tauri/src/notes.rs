@@ -82,6 +82,8 @@ pub struct NotePage {
     pub authored_at: Option<String>,
     /// 文章的梗概（模型写的，显示在想法卡片里）
     pub summary: String,
+    /// 锚点的别的说法：全文里找「提到它的地方」时和名字一起找
+    pub aliases: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -229,6 +231,10 @@ pub struct EnsureContextRequest {
     pub content_text: Option<String>,
 }
 
+/// 一个锚点最多几个别的说法、每个最多多少字
+const MAX_ALIASES: usize = 12;
+const ALIAS_MAX_CHARS: usize = 40;
+
 /// 文章梗概最多存多少字
 const SUMMARY_MAX_CHARS: usize = 600;
 
@@ -247,6 +253,8 @@ pub struct UpdateNotePageRequest {
     /// 标成 / 取消「自己写的文章」（只有普通页面可以标）
     pub authored: Option<bool>,
     pub summary: Option<String>,
+    /// 锚点的别的说法，整份换掉
+    pub aliases: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -305,6 +313,7 @@ pub(crate) fn init_note_tables(conn: &Connection) -> Result<(), String> {
         CREATE INDEX IF NOT EXISTS idx_note_practice_anchor ON note_practice(anchor_id, created_at);
     "#).map_err(|e| format!("创建笔记表失败: {}", e))?;
     index::init_index_tables(conn)?;
+    crate::notes_loose::init_tables(conn)?;
     // 「结点」这个种类没有了：老的结点就是一个空着的锚点，原地改种类，别的都不动
     match conn.execute("UPDATE note_pages SET kind = 'anchor' WHERE kind = 'group'", []) {
         Ok(0) => {}
@@ -322,7 +331,7 @@ pub(crate) fn init_note_tables(conn: &Connection) -> Result<(), String> {
 
 // ── 小工具 ──
 
-fn now_string() -> String {
+pub(crate) fn now_string() -> String {
     chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
@@ -425,7 +434,7 @@ fn initial_content(kind: &str) -> serde_json::Value {
 }
 
 /// 一段纯文本 → 一行一个段落块
-fn text_to_blocks(text: &str) -> serde_json::Value {
+pub(crate) fn text_to_blocks(text: &str) -> serde_json::Value {
     let blocks: Vec<serde_json::Value> = text
         .lines()
         .map(str::trim_end)
@@ -443,7 +452,7 @@ fn text_to_blocks(text: &str) -> serde_json::Value {
 
 /// 新建一页并把正文对进索引（调用方已经拿着库的锁）
 #[allow(clippy::too_many_arguments)]
-fn insert_page(
+pub(crate) fn insert_page(
     conn: &Connection,
     parent_id: Option<String>,
     kind: &str,
@@ -607,7 +616,7 @@ impl Database {
     pub async fn notes_get_page(&self, id: &str) -> Result<Option<NotePage>, String> {
         let conn = self.conn.lock().await;
         conn.query_row(
-            &format!("SELECT {PAGE_META_COLUMNS}, cover, full_width, content, source_kind, source_id, context_page_id, authored_at, summary FROM note_pages WHERE id = ?"),
+            &format!("SELECT {PAGE_META_COLUMNS}, cover, full_width, content, source_kind, source_id, context_page_id, authored_at, summary, COALESCE(aliases, '[]') FROM note_pages WHERE id = ?"),
             params![id],
             |row| {
                 let meta = map_meta(row)?;
@@ -622,6 +631,7 @@ impl Database {
                     context_page_id: row.get(16)?,
                     authored_at: row.get(17)?,
                     summary: row.get::<_, Option<String>>(18)?.unwrap_or_default(),
+                    aliases: index::parse_aliases(&row.get::<_, String>(19)?),
                 })
             },
         ).optional().map_err(|e| e.to_string())
@@ -721,6 +731,17 @@ impl Database {
             sets.push("cover = ?");
             vals.push(text_or_null(cover));
             touched = true;
+        }
+        if let Some(aliases) = req.aliases {
+            let mut seen = std::collections::HashSet::new();
+            let clean: Vec<String> = aliases
+                .iter()
+                .map(|a| a.trim().chars().take(ALIAS_MAX_CHARS).collect::<String>())
+                .filter(|a| !a.is_empty() && seen.insert(a.to_lowercase()))
+                .take(MAX_ALIASES)
+                .collect();
+            sets.push("aliases = ?");
+            vals.push(Value::Text(serde_json::to_string(&clean).map_err(|e| e.to_string())?));
         }
         let now = now_string();
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
@@ -1069,6 +1090,34 @@ impl Database {
     pub async fn notes_anchor_sentences(&self, anchor_id: &str) -> Result<Vec<AnchorSentence>, String> {
         let conn = self.conn.lock().await;
         index::anchor_sentences(&conn, anchor_id)
+    }
+
+    pub async fn notes_find_sentences(&self, category: &str, query: &str, limit: i64) -> Result<Vec<index::SentenceHit>, String> {
+        let conn = self.conn.lock().await;
+        index::find_sentences(&conn, category, query, limit)
+    }
+
+    pub async fn notes_mute_mention(&self, anchor_id: &str, page_id: &str, block_id: &str) -> Result<(), String> {
+        if page_id.trim().is_empty() {
+            return Err("要屏蔽的是哪一页".to_string());
+        }
+        let conn = self.conn.lock().await;
+        index::mute_mention(&conn, anchor_id, page_id.trim(), block_id.trim(), &now_string())
+    }
+
+    pub async fn notes_clear_mention_mutes(&self, anchor_id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().await;
+        index::clear_mention_mutes(&conn, anchor_id)
+    }
+
+    pub async fn notes_anchor_origins(&self, anchor_id: &str) -> Result<Vec<index::Origin>, String> {
+        let conn = self.conn.lock().await;
+        index::anchor_origins(&conn, anchor_id)
+    }
+
+    pub async fn notes_anchor_mentions(&self, anchor_id: &str) -> Result<index::MentionList, String> {
+        let conn = self.conn.lock().await;
+        index::anchor_mentions(&conn, anchor_id)
     }
 
     pub async fn notes_anchor_backlinks(&self, anchor_id: &str) -> Result<Vec<Backlink>, String> {

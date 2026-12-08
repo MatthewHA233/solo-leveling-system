@@ -100,6 +100,15 @@ pub(crate) fn init_index_tables(conn: &Connection) -> Result<(), String> {
             updated_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_note_sentence_versions ON note_sentence_versions(page_id, block_id, version);
+
+        -- 「提到」里主人屏蔽掉的：这个锚点在这一页的这一块（block_id 空串 = 这一整页）以后不用再列出来
+        CREATE TABLE IF NOT EXISTS note_mention_mutes (
+            anchor_id TEXT NOT NULL,
+            page_id TEXT NOT NULL,
+            block_id TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (anchor_id, page_id, block_id)
+        );
     "#).map_err(|e| format!("创建笔记索引表失败: {}", e))?;
 
     // note_pages 后加的列：旧库没有就补上（旧版本的应用不认识这些列，也不受影响）
@@ -111,6 +120,8 @@ pub(crate) fn init_index_tables(conn: &Connection) -> Result<(), String> {
         // 普通页面标成「自己写的文章」的时刻（没标是空）；标了就出现在想法卡片里，显示标题 + 梗概
         ("authored_at", "TEXT"),
         ("summary", "TEXT NOT NULL DEFAULT ''"),
+        // 锚点的别的说法（JSON 字符串数组）：全文里找「提到它的地方」时和名字一起找
+        ("aliases", "TEXT NOT NULL DEFAULT '[]'"),
     ] {
         add_column_if_missing(conn, "note_pages", column, decl)?;
     }
@@ -906,6 +917,55 @@ pub(crate) fn anchor_sentences(conn: &Connection, anchor_id: &str) -> Result<Vec
     }).collect())
 }
 
+/// 跨锚点找出来的一句锚点句（Fairy 和协议的来路用：不知道在哪个锚点底下，按类别和字找）
+#[derive(Debug, Serialize)]
+pub struct SentenceHit {
+    pub anchor_id: String,
+    pub anchor_title: String,
+    pub block_id: String,
+    pub text: String,
+    pub category: String,
+    pub updated_at: String,
+}
+
+const SENTENCE_FIND_MAX: i64 = 200;
+
+/// 所有锚点底下写了字的锚点句，最近改过的在前。category 空 = 不分类别；query 空 = 不按字筛（字在句子或锚点名里都算）
+pub(crate) fn find_sentences(conn: &Connection, category: &str, query: &str, limit: i64) -> Result<Vec<SentenceHit>, String> {
+    let titles = page_titles(conn)?;
+    let mut stmt = conn.prepare(
+        "SELECT b.page_id, p.title, b.id, b.text, b.props, b.updated_at
+         FROM note_blocks b JOIN note_pages p ON p.id = b.page_id
+         WHERE b.type = 'anchorSentence' AND p.kind = 'anchor' AND p.deleted_at IS NULL AND TRIM(b.text) <> ''
+         ORDER BY b.updated_at DESC",
+    ).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], |row| {
+        let props: String = row.get(4)?;
+        let category = serde_json::from_str::<Value>(&props).ok()
+            .map(|p| str_field(&p, "category").to_string())
+            .unwrap_or_default();
+        Ok(SentenceHit {
+            anchor_id: row.get(0)?,
+            anchor_title: row.get(1)?,
+            block_id: row.get(2)?,
+            text: row.get(3)?,
+            category,
+            updated_at: row.get(5)?,
+        })
+    }).map_err(|e| e.to_string())?;
+    let needle = query.trim().to_lowercase();
+    let cap = limit.clamp(1, SENTENCE_FIND_MAX) as usize;
+    Ok(rows.filter_map(|r| r.ok())
+        .map(|mut s| {
+            s.text = resolve_ref_tokens(&s.text, &titles);
+            s
+        })
+        .filter(|s| category.is_empty() || s.category == category)
+        .filter(|s| needle.is_empty() || s.text.to_lowercase().contains(&needle) || s.anchor_title.to_lowercase().contains(&needle))
+        .take(cap)
+        .collect())
+}
+
 #[derive(Debug, Serialize)]
 pub struct SentenceVersion {
     pub version: i64,
@@ -985,6 +1045,211 @@ pub(crate) fn anchor_backlinks(conn: &Connection, anchor_id: &str) -> Result<Vec
     }).collect())
 }
 
+/// 某个锚点是由哪一句产生的：一条锚点句可以标「这一句产生了这几个词」（块的 props.yields，逗号隔开的锚点 id）
+#[derive(Debug, Serialize, Clone)]
+pub struct Origin {
+    /// 那一句所在的锚点
+    pub anchor_id: String,
+    pub anchor_title: String,
+    pub block_id: String,
+    pub text: String,
+    pub category: String,
+}
+
+pub(crate) fn anchor_origins(conn: &Connection, anchor_id: &str) -> Result<Vec<Origin>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT b.page_id, p.title, b.id, b.text, b.props
+             FROM note_blocks b JOIN note_pages p ON p.id = b.page_id AND p.deleted_at IS NULL
+             WHERE b.type = ?1 AND b.props LIKE ?2 ESCAPE '\\'
+             ORDER BY b.updated_at DESC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![BLOCK_ANCHOR_SENTENCE, like_escape(anchor_id)], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, String>(4)?))
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(rows
+        .filter_map(|r| r.ok())
+        .filter_map(|(page_id, title, block_id, text, props)| {
+            // LIKE 只是粗筛，这里按逗号拆开再对一遍
+            let props: Value = serde_json::from_str(&props).unwrap_or(Value::Null);
+            let yields = props.get("yields").and_then(Value::as_str).unwrap_or("");
+            if !yields.split(',').any(|id| id.trim() == anchor_id) {
+                return None;
+            }
+            let category = props.get("category").and_then(Value::as_str).unwrap_or("").to_string();
+            Some(Origin { anchor_id: page_id, anchor_title: title, block_id, text, category })
+        })
+        .collect())
+}
+
+/// 全文里提到某个锚点的一处：某一页的某一块里出现了它的名字或别的说法。
+/// 和 Backlink 不一样：这里不需要谁动手标过，是按字找出来的。
+#[derive(Debug, Serialize, Clone)]
+pub struct Mention {
+    pub page_id: String,
+    pub page_title: String,
+    pub page_icon: Option<String>,
+    pub page_kind: String,
+    pub source_kind: String,
+    pub block_id: String,
+    pub block_text: String,
+    /// 这一块里对上的是哪个说法
+    pub word: String,
+    /// 这一处已经被亲手标成这个锚点了
+    pub marked: bool,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MentionList {
+    /// 一共找到多少处（items 最多给 MENTION_LIMIT 处）。已经标成这个锚点的、屏蔽掉的都不算
+    pub total: i64,
+    /// 屏蔽掉了几条（一条 = 一处，或者一整页）
+    pub muted: i64,
+    pub words: Vec<String>,
+    pub items: Vec<Mention>,
+}
+
+/// 一次最多给多少处
+const MENTION_LIMIT: i64 = 400;
+/// 太短的说法不找（一个字会把全库都捞出来）
+const MENTION_WORD_MIN_CHARS: usize = 2;
+const MENTION_BLOCK_MAX_CHARS: usize = 400;
+
+/// 存着的别的说法（JSON 数组）；读不出来当没有
+pub(crate) fn parse_aliases(raw: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<String>>(raw).unwrap_or_default()
+}
+
+/// 名字 + 别的说法，去掉空的、太短的、重复的
+fn mention_words(title: &str, aliases: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    std::iter::once(title)
+        .chain(aliases.iter().map(String::as_str))
+        .map(str::trim)
+        .filter(|w| w.chars().count() >= MENTION_WORD_MIN_CHARS)
+        .filter(|w| seen.insert(w.to_lowercase()))
+        .map(str::to_string)
+        .collect()
+}
+
+fn like_escape(word: &str) -> String {
+    let escaped: String = word.chars().flat_map(|c| match c {
+        '%' | '_' | '\\' => vec!['\\', c],
+        _ => vec![c],
+    }).collect();
+    format!("%{}%", escaped)
+}
+
+/// 全部页面里提到这个锚点的地方（按字找它的名字和别的说法），最近改过的页面在前。
+/// 不算它自己那一页，不算回收站里的页面。
+pub(crate) fn anchor_mentions(conn: &Connection, anchor_id: &str) -> Result<MentionList, String> {
+    let found: Option<(String, String)> = conn
+        .query_row(
+            "SELECT title, COALESCE(aliases, '[]') FROM note_pages WHERE id = ? AND kind = 'anchor'",
+            params![anchor_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some((title, aliases)) = found else { return Err("锚点不存在".to_string()) };
+    let words = mention_words(&title, &parse_aliases(&aliases));
+    if words.is_empty() {
+        return Ok(MentionList { total: 0, muted: 0, words, items: Vec::new() });
+    }
+    let clause = vec!["b.text LIKE ? ESCAPE '\\'"; words.len()].join(" OR ");
+    let patterns: Vec<String> = words.iter().map(|w| like_escape(w)).collect();
+    let from = format!(
+        "FROM note_blocks b JOIN note_pages p ON p.id = b.page_id AND p.deleted_at IS NULL
+         WHERE b.page_id != ? AND ({clause})
+           AND NOT EXISTS (SELECT 1 FROM note_refs r WHERE r.page_id = b.page_id AND r.block_id = b.id AND r.anchor_id = ?)
+           AND NOT EXISTS (SELECT 1 FROM note_mention_mutes m WHERE m.anchor_id = ? AND m.page_id = b.page_id
+                           AND (m.block_id = '' OR m.block_id = b.id))"
+    );
+    let anchor_arg = rusqlite::types::Value::Text(anchor_id.to_string());
+    let mut args: Vec<rusqlite::types::Value> = vec![anchor_arg.clone()];
+    args.extend(patterns.into_iter().map(rusqlite::types::Value::Text));
+    // 已经亲手标成这个锚点的那几块、屏蔽掉的那几处（或整页）都不列
+    args.push(anchor_arg.clone());
+    args.push(anchor_arg);
+    let muted: i64 = conn
+        .query_row("SELECT COUNT(*) FROM note_mention_mutes WHERE anchor_id = ?", params![anchor_id], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+
+    let total: i64 = conn
+        .query_row(&format!("SELECT COUNT(*) {from}"), rusqlite::params_from_iter(args.iter()), |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+
+    let titles = page_titles(conn)?;
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT b.page_id, p.title, p.icon, p.kind, COALESCE(p.source_kind, ''), b.id, b.text, p.updated_at, 0
+             {from}
+             ORDER BY p.updated_at DESC, b.page_id, b.seq ASC LIMIT {MENTION_LIMIT}"
+        ))
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(args.iter()), |row| {
+            Ok(Mention {
+                page_id: row.get(0)?,
+                page_title: row.get(1)?,
+                page_icon: row.get(2)?,
+                page_kind: row.get(3)?,
+                source_kind: row.get(4)?,
+                block_id: row.get(5)?,
+                block_text: row.get(6)?,
+                word: String::new(),
+                marked: row.get::<_, i64>(8)? != 0,
+                updated_at: row.get(7)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let items = rows
+        .filter_map(|r| r.ok())
+        .map(|mut m| {
+            let text = resolve_ref_tokens(&m.block_text, &titles);
+            let lower = text.to_lowercase();
+            m.word = words.iter().find(|w| lower.contains(&w.to_lowercase())).cloned().unwrap_or_default();
+            m.block_text = clip_around(&text, &m.word, MENTION_BLOCK_MAX_CHARS);
+            m
+        })
+        .collect();
+    Ok(MentionList { total, muted, words, items })
+}
+
+/// 屏蔽一处提到（block_id 空串 = 这个锚点在这一整页里的都不用再列）
+pub(crate) fn mute_mention(conn: &Connection, anchor_id: &str, page_id: &str, block_id: &str, now: &str) -> Result<(), String> {
+    conn.execute(
+        "INSERT OR IGNORE INTO note_mention_mutes (anchor_id, page_id, block_id, created_at) VALUES (?, ?, ?, ?)",
+        params![anchor_id, page_id, block_id, now],
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+/// 这个锚点屏蔽过的全部恢复
+pub(crate) fn clear_mention_mutes(conn: &Connection, anchor_id: &str) -> Result<(), String> {
+    conn.execute("DELETE FROM note_mention_mutes WHERE anchor_id = ?", params![anchor_id])
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// 长的一块只留对上的那个词前后的一段（按字符算）
+fn clip_around(text: &str, word: &str, max: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max {
+        return text.to_string();
+    }
+    let at = text.to_lowercase().find(&word.to_lowercase()).map(|byte| text[..byte].chars().count()).unwrap_or(0);
+    let start = at.saturating_sub(max / 3);
+    let end = (start + max).min(chars.len());
+    let body: String = chars[start..end].iter().collect();
+    format!("{}{}{}", if start > 0 { "…" } else { "" }, body, if end < chars.len() { "…" } else { "" })
+}
+
 #[derive(Debug, Serialize, Clone)]
 pub struct ThoughtAnchor {
     pub id: String,
@@ -1014,6 +1279,8 @@ pub struct ThoughtCard {
     pub context_icon: Option<String>,
     pub context_kind: String,
     pub anchors: Vec<ThoughtAnchor>,
+    /// 卡片下面的锚点句：正文里点到的那几句 + 挂在卡片上的（Fairy 拟的，游离着或已经归了锚点）
+    pub sentences: Vec<crate::notes_loose::CardSentence>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -1049,6 +1316,7 @@ pub(crate) fn list_thoughts(conn: &Connection, before: Option<&str>, limit: i64)
                 context_icon: row.get(6)?,
                 context_kind: row.get(7)?,
                 anchors: Vec::new(),
+                sentences: Vec::new(),
                 created_at: row.get(8)?,
                 updated_at: row.get(9)?,
             })
@@ -1100,6 +1368,7 @@ pub(crate) fn list_thoughts(conn: &Connection, before: Option<&str>, limit: i64)
                 context_icon: row.get(5)?,
                 context_kind: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
                 anchors: Vec::new(),
+                sentences: Vec::new(),
                 created_at: row.get(7)?,
                 updated_at: row.get(8)?,
             })
@@ -1129,6 +1398,7 @@ pub(crate) fn list_thoughts(conn: &Connection, before: Option<&str>, limit: i64)
                 context_icon: None,
                 context_kind: String::new(),
                 anchors: Vec::new(),
+                sentences: Vec::new(),
                 created_at: row.get(3)?,
                 updated_at: row.get(4)?,
             })
@@ -1149,6 +1419,9 @@ pub(crate) fn list_thoughts(conn: &Connection, before: Option<&str>, limit: i64)
             .filter_map(|id| titles.get(&id).map(|t| ThoughtAnchor { id, title: t.clone() }))
             .collect();
         card.text = resolve_ref_tokens(&card.text, &titles);
+        if card.origin != "article" {
+            card.sentences = crate::notes_loose::card_sentences(conn, &card.id, card.origin == "inline")?;
+        }
     }
     Ok(cards)
 }
@@ -1221,6 +1494,20 @@ pub(crate) fn list_context_pages(conn: &Connection) -> Result<Vec<ContextPage>, 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn mention_words_drop_short_and_duplicates() {
+        let words = mention_words("监督规则", &["监控规则".into(), " ".into(), "锁".into(), "监督规则".into()]);
+        assert_eq!(words, vec!["监督规则".to_string(), "监控规则".to_string()]);
+    }
+
+    #[test]
+    fn clip_keeps_the_word_in_view() {
+        let text = format!("{}监督规则{}", "前".repeat(300), "后".repeat(300));
+        let cut = clip_around(&text, "监督规则", 60);
+        assert!(cut.contains("监督规则") && cut.starts_with('…') && cut.ends_with('…'));
+        assert_eq!(clip_around("短的一句", "一句", 60), "短的一句");
+    }
 
     fn open() -> Connection {
         let conn = Connection::open_in_memory().unwrap();

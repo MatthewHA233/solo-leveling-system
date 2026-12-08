@@ -4,17 +4,19 @@
 //   左栏顶上两个固定入口不是页面：想法卡片（全部批注 + 单独写的）和语境库（转录过的视频那张表）
 // ══════════════════════════════════════════════
 
+import { listen } from '@tauri-apps/api/event'
 import { TipLayer } from '../Tooltip'
 import './notes.css'
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { FilePlus2, X } from 'lucide-react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowLeft, ArrowRight, FilePlus2, Maximize2, PanelLeft, RotateCw, X } from 'lucide-react'
 import { emptyNoteTrash, fetchAnchorBacklinks, fetchAnchorContexts, fetchAnchorSentences, fetchAnchorStats, purgeNotePage, type NotePageKind } from '../../lib/notes-api'
 import { useConfirm } from '../../hooks/useConfirm'
 import { ancestorsOf, subtreeIds } from './note-model'
 import NotePageView from './NotePageView'
 import ContextLibraryView from './ContextLibraryView'
+import DocLibraryView from './DocLibraryView'
 import NoteSearch from './NoteSearch'
-import NoteSidebar, { CONTEXTS_VIEW, THOUGHTS_VIEW } from './NoteSidebar'
+import NoteSidebar, { CONTEXTS_VIEW, DOCS_VIEW, THOUGHTS_VIEW } from './NoteSidebar'
 import NoteTrash from './NoteTrash'
 import { announceIndexChanged, NOTES_ANCHOR_UNUSED_EVENT, NOTES_INDEX_CHANGED_EVENT, NOTES_OPEN_EVENT } from './notes-store'
 import { fillMissingContextPages } from './context-autofill'
@@ -41,12 +43,26 @@ function loadExpanded(): Set<string> {
   }
 }
 
+/** 按下鼠标到「打开页面」的请求到来，隔这么久以内算同一次点击 */
+const CLICK_FRESH_MS = 600
+/** 右边那一栏最窄、最宽各占几成 */
+const SPLIT_MIN = 0.22
+const SPLIT_MAX = 0.72
+
 export default function NotesView({ active = true }: {
   /** 笔记面板此刻是不是主舞台上显示的那一块（不是的时候不抢全局快捷键） */
   readonly active?: boolean
 }) {
   const tree = useNoteTree()
   const [selectedId, setSelectedId] = useState<string | null>(loadSelected)
+  // 左栏收起来：正文和树状图占满整块。记在这台电脑上
+  const [sideHidden, setSideHidden] = useState<boolean>(() => {
+    try { return localStorage.getItem('notes.sideHidden') === '1' } catch { return false }
+  })
+  const toggleSide = () => setSideHidden((cur) => {
+    try { localStorage.setItem('notes.sideHidden', cur ? '0' : '1') } catch { /* 记不下来就这次有效 */ }
+    return !cur
+  })
   const [expanded, setExpanded] = useState<Set<string>>(loadExpanded)
   const [searchOpen, setSearchOpen] = useState(false)
   const [trashAnchor, setTrashAnchor] = useState<HTMLElement | null>(null)
@@ -57,6 +73,95 @@ export default function NotesView({ active = true }: {
 
   // 跳到某一页的某一块（从引用、想法卡片点回原处）；tick 让同一块再点一次也会再跳
   const [focus, setFocus] = useState<{ pageId: string; blockId: string; tick: number } | null>(null)
+  // 看着领域的树状图时，打开的页面不把图换走，而是在右边分出一栏来放（图还在左边）
+  const [split, setSplit] = useState<{ pageId: string; blockId?: string; tick: number } | null>(null)
+  const inMapRef = useRef(false)
+  const splitTrail = useRef<{ list: string[]; at: number }>({ list: [], at: -1 })
+  // 最近一次鼠标按下：按没按着 Ctrl、是不是按在右边那一栏里。打开页面时拿它决定放哪边
+  //（打开的请求是从各处发过来的一个事件，带不上这些，所以在这里统一记）
+  const lastClick = useRef({ at: 0, ctrl: false, inPane: false })
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      lastClick.current = {
+        at: performance.now(),
+        ctrl: e.ctrlKey || e.metaKey,
+        inPane: e.target instanceof Element && e.target.closest('.nt-split-pane') != null,
+      }
+    }
+    window.addEventListener('mousedown', onDown, true)
+    return () => window.removeEventListener('mousedown', onDown, true)
+  }, [])
+  const splitTravel = (step: -1 | 1) => {
+    const t = splitTrail.current
+    const next = t.list[t.at + step]
+    if (!next) return
+    t.at += step
+    setSplit((prev) => ({ pageId: next, tick: (prev?.tick ?? 0) + 1 }))
+  }
+  // 领域这些页没有自己的顶条，用的是这一条：它们把标题和键送进来
+  const [barHost, setBarHost] = useState<HTMLDivElement | null>(null)
+  // 右边那一栏占多宽（占整块的几成）：拖中间那条线来调，记在这台电脑上
+  const [splitRatio, setSplitRatio] = useState<number>(() => {
+    try {
+      const v = Number(localStorage.getItem('notes.splitRatio'))
+      return v >= SPLIT_MIN && v <= SPLIT_MAX ? v : 0.46
+    } catch { return 0.46 }
+  })
+  const startSplitDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    const grip = e.currentTarget
+    const box = grip.closest<HTMLElement>('.nt-main-row')
+    if (!box) return
+    try { grip.setPointerCapture(e.pointerId) } catch { /* 抓不住也能拖 */ }
+    let latest = splitRatio
+    const onMove = (ev: PointerEvent) => {
+      const r = box.getBoundingClientRect()
+      latest = Math.min(SPLIT_MAX, Math.max(SPLIT_MIN, (r.right - ev.clientX) / r.width))
+      setSplitRatio(latest)
+    }
+    const onUp = (ev: PointerEvent) => {
+      try { grip.releasePointerCapture(ev.pointerId) } catch { /* 没抓住过 */ }
+      grip.removeEventListener('pointermove', onMove)
+      grip.removeEventListener('pointerup', onUp)
+      grip.removeEventListener('pointercancel', onUp)
+      try { localStorage.setItem('notes.splitRatio', String(latest)) } catch { /* 记不下来就这次有效 */ }
+    }
+    grip.addEventListener('pointermove', onMove)
+    grip.addEventListener('pointerup', onUp)
+    grip.addEventListener('pointercancel', onUp)
+  }
+  // 看过的地方排成一串，左上角的「上一个 / 下一个」在这一串上走。只记在这次打开应用期间
+  const trail = useRef<{ list: string[]; at: number; silent: boolean }>({ list: [], at: -1, silent: false })
+  const [, setTrailTick] = useState(0)
+  const [refreshTick, setRefreshTick] = useState(0)
+  useEffect(() => {
+    if (!selectedId) return
+    const t = trail.current
+    if (t.silent) { t.silent = false; return }
+    if (t.list[t.at] === selectedId) return
+    t.list = [...t.list.slice(0, t.at + 1), selectedId].slice(-60)
+    t.at = t.list.length - 1
+    setTrailTick((n) => n + 1)
+  }, [selectedId])
+  const canBack = trail.current.at > 0
+  const canForward = trail.current.at < trail.current.list.length - 1
+  const travel = (step: -1 | 1) => {
+    const t = trail.current
+    const next = t.list[t.at + step]
+    if (!next) return
+    t.at += step
+    t.silent = true
+    setViewingTrashed(null)
+    setSelectedId(next)
+    setTrailTick((n) => n + 1)
+  }
+  /** 刷新：页面树、索引都重读，现在看的这一页重新装一遍 */
+  const refresh = () => {
+    void tree.reload()
+    announceIndexChanged()
+    setRefreshTick((n) => n + 1)
+  }
   const [anchorRefs, setAnchorRefs] = useState<AnchorRefs>(REFS_NOT_LOADED)
   // 每个锚点连着哪些语境（领域的树状图上用：子结点连上的，父结点跟着连上）
   const [anchorContexts, setAnchorContexts] = useState<ReadonlyMap<string, readonly string[]>>(new Map())
@@ -71,7 +176,7 @@ export default function NotesView({ active = true }: {
   // 正在看哪个领域的树状图（那个锚点没了就落回「全部领域」）
   const mapAnchor = anchorOfMapView(selectedId)
   const mapMissing = mapAnchor != null && !tree.loading && index.byId.get(mapAnchor)?.kind !== 'anchor'
-  const isSpecial = selectedId === THOUGHTS_VIEW || selectedId === CONTEXTS_VIEW || selectedId === DOMAINS_VIEW || mapAnchor != null
+  const isSpecial = selectedId === THOUGHTS_VIEW || selectedId === CONTEXTS_VIEW || selectedId === DOCS_VIEW || selectedId === DOMAINS_VIEW || mapAnchor != null
   // 实际显示的：两个固定入口照用；页面还在（或是从回收站点开的）就用它，否则落到第一个顶层页面
   //（首次进来 / 被删 / 本机记的 id 失效都走这条）
   const currentId = mapMissing ? DOMAINS_VIEW : tree.loading || isSpecial || (selectedId != null && (index.byId.has(selectedId) || viewingTrashed === selectedId))
@@ -96,10 +201,13 @@ export default function NotesView({ active = true }: {
     }
     load()
     window.addEventListener(NOTES_INDEX_CHANGED_EVENT, onChanged)
+    // 后端自己往笔记里写了东西（Fairy 记想法卡片走的旧入口）：照样通知一遍
+    const unlisten = listen('notes:index-changed', () => announceIndexChanged())
     return () => {
       alive = false
       if (timer != null) window.clearTimeout(timer)
       window.removeEventListener(NOTES_INDEX_CHANGED_EVENT, onChanged)
+      void unlisten.then((off) => off())
     }
   }, [])
 
@@ -138,17 +246,35 @@ export default function NotesView({ active = true }: {
     })
   }, [])
 
-  const open = useCallback((id: string, blockId?: string) => {
-    if (id === THOUGHTS_VIEW || id === CONTEXTS_VIEW || id === DOMAINS_VIEW || anchorOfMapView(id) != null) {
-      setViewingTrashed(null)
-      setSelectedId(id)
-      return
-    }
+  /** 整页打开一个页面（换掉现在看的） */
+  const openFull = useCallback((id: string, blockId?: string) => {
     setViewingTrashed(index.byId.has(id) ? null : id)
     setSelectedId(id)
     if (blockId) setFocus((prev) => ({ pageId: id, blockId, tick: (prev?.tick ?? 0) + 1 }))
     expandMany(ancestorsOf(id, index.byId).map((a) => a.id))
   }, [index, expandMany])
+
+  const open = useCallback((id: string, blockId?: string) => {
+    if (id === THOUGHTS_VIEW || id === CONTEXTS_VIEW || id === DOCS_VIEW || id === DOMAINS_VIEW || anchorOfMapView(id) != null) {
+      setViewingTrashed(null)
+      setSelectedId(id)
+      return
+    }
+    // 放到右边那一栏的三种情况：正看着树状图；按着 Ctrl 点的；就是在右边那一栏里面点的（那一栏里的链接留在那一栏里走）
+    const click = lastClick.current
+    const fresh = performance.now() - click.at < CLICK_FRESH_MS
+    if (inMapRef.current || (fresh && (click.ctrl || click.inPane))) {
+      // 右边那一栏也有自己的「上一个 / 下一个」：在它里面看过的页面排成一串
+      const t = splitTrail.current
+      if (t.list[t.at] !== id) {
+        t.list = [...t.list.slice(0, t.at + 1), id].slice(-40)
+        t.at = t.list.length - 1
+      }
+      setSplit((prev) => ({ pageId: id, blockId, tick: (prev?.tick ?? 0) + 1 }))
+      return
+    }
+    openFull(id, blockId)
+  }, [openFull])
 
   // 编辑器里的链接块 / @页面 / # 引用 / 面包屑点了：切过去（带着块 id 就再跳到那一块）
   useEffect(() => {
@@ -318,8 +444,11 @@ export default function NotesView({ active = true }: {
     setSelectedId(id)
   }, [])
 
+  // 现在是不是在看某个领域的树状图（open 里要用：在图里打开的页面放到右边那一栏）
+  inMapRef.current = anchorOfMapView(currentId) != null
+
   return (
-    <div className="nt-root">
+    <div className="nt-root" data-side-hidden={sideHidden ? '1' : undefined}>
       <NoteSidebar
         tree={tree}
         anchorRefs={anchorRefs}
@@ -335,6 +464,27 @@ export default function NotesView({ active = true }: {
       />
 
       <main className="nt-main">
+        {/* 一行两块：左边是顶条 + 现在看的东西；右边是在树状图里打开的那一页（有的话），它从最上面一直到底，有自己的顶条 */}
+        <div className="nt-main-row">
+        <div className="nt-main-col">
+        {/* 左上角四颗键，跟在标题前面（照 wolai）：左栏开合、回到上一个看的、去下一个、刷新 */}
+        <div className="nt-nav">
+          <button type="button" className="nt-nav-key" onClick={toggleSide} aria-label={sideHidden ? '展开左栏' : '收起左栏'} data-tip={sideHidden ? '展开左栏' : '收起左栏'}>
+            <PanelLeft size={15} />
+          </button>
+          <button type="button" className="nt-nav-key" onClick={() => travel(-1)} disabled={!canBack} aria-label="上一个" data-tip="回到上一个看的">
+            <ArrowLeft size={15} />
+          </button>
+          <button type="button" className="nt-nav-key" onClick={() => travel(1)} disabled={!canForward} aria-label="下一个" data-tip="去下一个">
+            <ArrowRight size={15} />
+          </button>
+          <button type="button" className="nt-nav-key" onClick={refresh} aria-label="刷新" data-tip="重新读一遍">
+            <RotateCw size={14} />
+          </button>
+        </div>
+        {/* 领域、想法卡片、语境库这些页没有自己的顶条：给它们垫一条空的，四颗键才有地方放 */}
+        {(isSpecial || !currentId) && <div className="nt-topbar nt-topbar-bare" ref={setBarHost} />}
+        <Fragment key={refreshTick}>
         {tree.error && (
           <div className="nt-error">
             <span>{tree.error}</span>
@@ -348,16 +498,21 @@ export default function NotesView({ active = true }: {
           <ThoughtsView tree={tree} />
         ) : currentId === CONTEXTS_VIEW ? (
           <ContextLibraryView />
+        ) : currentId === DOCS_VIEW ? (
+          <DocLibraryView />
         ) : currentId === DOMAINS_VIEW || anchorOfMapView(currentId) != null ? (
-          <DomainView
-            tree={tree}
-            anchorRefs={anchorRefs}
-            anchorContexts={anchorContexts}
-            domainId={anchorOfMapView(currentId)}
-            onOpen={(id) => open(id)}
-            onCreate={create}
-            onTrash={(id) => { void trash(id) }}
-          />
+          <div className="nt-split">
+            <DomainView
+              tree={tree}
+              anchorRefs={anchorRefs}
+              anchorContexts={anchorContexts}
+              domainId={anchorOfMapView(currentId)}
+              topbarHost={barHost}
+              onOpen={(id) => open(id)}
+              onCreate={create}
+              onTrash={(id) => { void trash(id) }}
+            />
+          </div>
         ) : currentId ? (
           <NotePageView
             key={currentId}
@@ -382,6 +537,44 @@ export default function NotesView({ active = true }: {
             )}
           </div>
         )}
+        </Fragment>
+        </div>
+            {split && (
+              <aside className="nt-split-pane" style={{ flexBasis: `${(splitRatio * 100).toFixed(2)}%` }}>
+                {/* 中间这条线能拖：调左右两边各占多宽；双击回到默认 */}
+                <div className="nt-split-grip" onPointerDown={startSplitDrag} aria-hidden
+                  onDoubleClick={() => { setSplitRatio(0.46); try { localStorage.setItem('notes.splitRatio', '0.46') } catch { /* 不要紧 */ } }} />
+                {/* 右栏自己的一排键（照 wolai 的分栏）：关上、上一个、下一个、整页打开 */}
+                <div className="nt-split-keys">
+                  <button type="button" className="nt-nav-key" onClick={() => setSplit(null)} aria-label="关上这一栏" data-tip="关上这一栏">
+                    <X size={15} />
+                  </button>
+                  <button type="button" className="nt-nav-key" onClick={() => splitTravel(-1)} disabled={splitTrail.current.at <= 0}
+                    aria-label="上一个" data-tip="这一栏里上一个看的">
+                    <ArrowLeft size={15} />
+                  </button>
+                  <button type="button" className="nt-nav-key" onClick={() => splitTravel(1)}
+                    disabled={splitTrail.current.at >= splitTrail.current.list.length - 1} aria-label="下一个" data-tip="这一栏里下一个">
+                    <ArrowRight size={15} />
+                  </button>
+                  <button type="button" className="nt-nav-key" onClick={() => { const at = split; setSplit(null); openFull(at.pageId, at.blockId) }}
+                    aria-label="整页打开" data-tip="整页打开：换到左边去看，这一栏关上">
+                    <Maximize2 size={14} />
+                  </button>
+                </div>
+                <NotePageView
+                  key={split.pageId}
+                  pageId={split.pageId}
+                  focus={split.blockId ? { blockId: split.blockId, tick: split.tick } : null}
+                  tree={tree}
+                  onRestore={(id) => { void restore(id) }}
+                  onPurge={(id) => { void purge(id) }}
+                  onTrash={(id) => { setSplit(null); void trash(id) }}
+                  onRevealChildren={revealChildren}
+                />
+              </aside>
+            )}
+        </div>
       </main>
       <TipLayer />
 

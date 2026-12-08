@@ -1,0 +1,113 @@
+// 把一处「提到」引到某条锚点句上：先看它前后说了什么（旁观），再决定它说的是这个锚点的哪一句。
+//   引过去 = 在原文那一块里，把那个词标成这个锚点、并点到那一句（样式 anchorHl = 「锚点 id 句子 id」）。
+//   标完它就从「提到」变成了「引用」，锚点句后面的引用数跟着加一。
+//   和 anchor-outline.ts 一样不开编辑器：读出整页正文、动那一块、整页存回去。
+
+import { fetchNotePage, updateNotePage } from '../../lib/notes-api'
+import { blocksToText } from './note-model'
+import { announceIndexChanged } from './notes-store'
+
+interface Block {
+  id?: string
+  type?: string
+  props?: Record<string, unknown>
+  content?: unknown
+  children?: Block[]
+}
+
+interface TextRun {
+  type: 'text'
+  text: string
+  styles: Record<string, unknown>
+}
+
+const ANCHOR_STYLE = 'anchorHl'
+
+function plain(content: unknown): string {
+  if (!Array.isArray(content)) return ''
+  return content.map((c) => (c && typeof c === 'object' && typeof (c as { text?: unknown }).text === 'string' ? (c as { text: string }).text : '')).join('')
+}
+
+function flatten(blocks: readonly Block[], out: Block[] = []): Block[] {
+  for (const b of blocks) {
+    out.push(b)
+    flatten(b.children ?? [], out)
+  }
+  return out
+}
+
+export interface MentionContext {
+  /** 前面几块的字（空的块不算） */
+  readonly before: readonly string[]
+  readonly self: string
+  readonly after: readonly string[]
+}
+
+/** 这一处提到的前后文：那一块，加上它前面、后面各几块有字的 */
+export async function fetchMentionContext(pageId: string, blockId: string, radius = 2): Promise<MentionContext> {
+  const page = await fetchNotePage(pageId)
+  const lines = flatten(page.content as Block[])
+    .map((b) => ({ id: b.id ?? '', text: plain(b.content).trim() }))
+    .filter((l) => l.text !== '' || l.id === blockId)
+  const at = lines.findIndex((l) => l.id === blockId)
+  if (at < 0) throw new Error('原文里的这一块已经不在了')
+  return {
+    before: lines.slice(Math.max(0, at - radius), at).map((l) => l.text),
+    self: lines[at].text,
+    after: lines.slice(at + 1, at + 1 + radius).map((l) => l.text),
+  }
+}
+
+/** 在一块的行内文字里，把第一处还没标过锚点的那个词切出来标上。找不到返回 null */
+function markWord(content: unknown, word: string, value: string): unknown[] | null {
+  if (!Array.isArray(content)) return null
+  const needle = word.toLowerCase()
+  const out: unknown[] = []
+  let done = false
+  for (const item of content) {
+    const run = item as Partial<TextRun>
+    const usable = !done && run?.type === 'text' && typeof run.text === 'string' && !(run.styles && ANCHOR_STYLE in run.styles)
+    const at = usable ? (run.text as string).toLowerCase().indexOf(needle) : -1
+    if (at < 0) { out.push(item); continue }
+    const text = run.text as string
+    const styles = run.styles ?? {}
+    if (at > 0) out.push({ type: 'text', text: text.slice(0, at), styles })
+    out.push({ type: 'text', text: text.slice(at, at + word.length), styles: { ...styles, [ANCHOR_STYLE]: value } })
+    if (at + word.length < text.length) out.push({ type: 'text', text: text.slice(at + word.length), styles })
+    done = true
+  }
+  return done ? out : null
+}
+
+function mapBlock(blocks: readonly Block[], id: string, change: (b: Block) => Block): { blocks: Block[]; hit: boolean } {
+  let hit = false
+  const out = blocks.map((b) => {
+    if (b.id === id) { hit = true; return change(b) }
+    const inner = mapBlock(b.children ?? [], id, change)
+    if (!inner.hit) return b
+    hit = true
+    return { ...b, children: inner.blocks }
+  })
+  return { blocks: out, hit }
+}
+
+/**
+ * 把原文某一块里的那个词引到一条锚点句上。sentenceId 传空串 = 只标成这个锚点，不点到哪一句。
+ * 那一块里这个词已经都标过了、或者那一块不是普通文字（表格之类）时抛错。
+ */
+export async function citeMention(pageId: string, blockId: string, word: string, anchorId: string, sentenceId: string): Promise<void> {
+  if (!word.trim()) throw new Error('不知道该标哪个词')
+  const page = await fetchNotePage(pageId)
+  let marked = false
+  const value = sentenceId ? `${anchorId} ${sentenceId}` : anchorId
+  const next = mapBlock(page.content as Block[], blockId, (b) => {
+    const content = markWord(b.content, word, value)
+    if (!content) return b
+    marked = true
+    return { ...b, content }
+  })
+  if (!next.hit) throw new Error('原文里的这一块已经不在了')
+  if (!marked) throw new Error('这一块里没有还能标的「' + word + '」（可能已经标过了，或者它在表格里）')
+  await updateNotePage(pageId, { content: next.blocks, contentText: blocksToText(next.blocks) })
+  announceIndexChanged()
+}

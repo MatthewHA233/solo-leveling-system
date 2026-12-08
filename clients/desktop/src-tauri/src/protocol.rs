@@ -7,6 +7,7 @@
 //   强度：soft 申请结束后冷却 1 分钟 / firm 冷却 10 分钟 / hard 定好的时间到之前不能结束（必须定时）
 //   浮岛 / 日程带的锁（昼夜表）也是一局：protocol_id = "island:<浮岛 id>"，规则是锁名单模式（mode = block，
 //          只拦名单里的），由前端在浮岛进入时段时申请（island_lock_sync），做完 / 到点 / 不该锁了就结束
+//   监督规则到点也是开一局（watch_rules.rs 算出此刻该管什么）：protocol_id = "rule:<规则 id>"，同样是锁名单模式
 //   执行复用专注锁（focus_lock.rs）：网站走 Chrome 扩展（全拦 + 白名单放行），应用走前台窗口监控
 // ══════════════════════════════════════════════
 
@@ -171,6 +172,8 @@ pub struct IslandLockSyncResult {
 }
 
 const ISLAND_PREFIX: &str = "island:";
+/// 监督规则到点开的局：protocol_id = "rule:<规则 id，几条同时生效就用 + 连起来>"
+const RULE_PREFIX: &str = "rule:";
 
 /// 灰色地带的一次 AI 判断（复盘用）
 #[derive(Debug, Serialize)]
@@ -287,7 +290,95 @@ pub(crate) fn init_protocol_tables(conn: &Connection) -> Result<(), String> {
             action TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_protocol_judgments_session ON protocol_judgments(session_id, at);
-    "#).map_err(|e| format!("创建协议表失败: {}", e))
+        CREATE TABLE IF NOT EXISTS app_tag_links (
+            app TEXT NOT NULL,
+            tag_id INTEGER NOT NULL,
+            source TEXT NOT NULL DEFAULT 'user',
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (app, tag_id)
+        );
+    "#).map_err(|e| format!("创建协议表失败: {}", e))?;
+    crate::protocol_charter::init_charter_tables(conn)?;
+    crate::watch_rules::init_watch_tables(conn)
+}
+
+// ── 应用分类：一个应用（exe 名）挂哪几个活动标签 ──
+// 协议志「应用」页用：看每天各应用用了多久、属于哪类活动。Fairy 先分一遍（source = ai），主人改过的记成 user。
+// 只在这台电脑上，不进同步（应用名是这台电脑的 exe）。
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AppTagLink {
+    pub app: String,
+    pub tag_ids: Vec<i64>,
+    /// user = 主人定的；ai = Fairy 分的，还没经主人确认
+    pub source: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetAppTagsRequest {
+    pub app: String,
+    pub tag_ids: Vec<i64>,
+    pub source: Option<String>,
+}
+
+const APP_TAGS_MAX: usize = 8;
+
+impl Database {
+    pub async fn list_app_tags(&self) -> Result<Vec<AppTagLink>, String> {
+        let conn = self.conn.lock().await;
+        let mut stmt = conn
+            .prepare("SELECT app, tag_id, source, updated_at FROM app_tag_links ORDER BY app, tag_id")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))
+            .map_err(|e| e.to_string())?;
+        let mut list: Vec<AppTagLink> = Vec::new();
+        for (app, tag_id, source, updated_at) in rows.filter_map(|r| r.ok()) {
+            match list.last_mut() {
+                Some(last) if last.app == app => {
+                    last.tag_ids.push(tag_id);
+                    // 有一条是主人定的，这个应用就算主人定过
+                    if source == "user" { last.source = source; }
+                    if updated_at > last.updated_at { last.updated_at = updated_at; }
+                }
+                _ => list.push(AppTagLink { app, tag_ids: vec![tag_id], source, updated_at }),
+            }
+        }
+        Ok(list)
+    }
+
+    /// 把一个应用的标签整份换掉（空 = 不分类）
+    pub async fn set_app_tags(&self, req: SetAppTagsRequest) -> Result<AppTagLink, String> {
+        let app = req.app.trim().to_string();
+        if app.is_empty() {
+            return Err("没有给应用名".to_string());
+        }
+        let source = match req.source.as_deref() {
+            Some("ai") => "ai",
+            _ => "user",
+        };
+        let mut tag_ids: Vec<i64> = Vec::new();
+        for id in req.tag_ids {
+            if !tag_ids.contains(&id) { tag_ids.push(id); }
+        }
+        if tag_ids.len() > APP_TAGS_MAX {
+            return Err(format!("一个应用最多挂 {} 个标签", APP_TAGS_MAX));
+        }
+        let updated_at = fmt_time(now());
+        let mut conn = self.conn.lock().await;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM app_tag_links WHERE app = ?1", params![app]).map_err(|e| e.to_string())?;
+        for id in &tag_ids {
+            tx.execute(
+                "INSERT INTO app_tag_links (app, tag_id, source, updated_at) VALUES (?1, ?2, ?3, ?4)",
+                params![app, id, source, updated_at],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(AppTagLink { app, tag_ids, source: source.to_string(), updated_at })
+    }
 }
 
 // ── 时间 ──
@@ -529,7 +620,7 @@ impl Database {
     pub async fn protocol_session_start(&self, protocol_id: &str, req: StartSessionRequest) -> Result<ProtocolSession, String> {
         let conn = self.conn.lock().await;
         if let Some(active) = current_session(&conn)? {
-            if !active.protocol_id.starts_with(ISLAND_PREFIX) {
+            if !active.protocol_id.starts_with(ISLAND_PREFIX) && !active.protocol_id.starts_with(RULE_PREFIX) {
                 return Err(format!("「{}」这一局还没结束", active.protocol_name));
             }
             end_session(&conn, &active.id, "replaced", &fmt_time(now()))?;
@@ -547,7 +638,12 @@ impl Database {
 
         let started = now();
         let planned_end = minutes.map(|m| fmt_time(started + Duration::minutes(m)));
-        let intent = if protocol.intent.trim().is_empty() { protocol.name.clone() } else { protocol.intent.clone() };
+        // 用意没写：拿章程里的来源愿景顶上，再没有才用协议名
+        let intent = if protocol.intent.trim().is_empty() {
+            crate::protocol_charter::vision_intent(&conn, &protocol.id).unwrap_or_else(|| protocol.name.clone())
+        } else {
+            protocol.intent.clone()
+        };
         let rules = SessionRules {
             apps: protocol.apps,
             sites: protocol.sites,
@@ -573,13 +669,24 @@ impl Database {
     ///   · 手动开的协议正在进行 → 不动它，浮岛的锁这次不开
     ///   · 这条今天被主人手动结束过（同一版规则）→ 不再开，改了规则才重新算
     pub async fn island_lock_sync(&self, req: IslandLockSyncRequest) -> Result<IslandLockSyncResult, String> {
+        self.scheduled_lock_sync(ISLAND_PREFIX, req.want).await
+    }
+
+    /// 监督规则的锁对齐到「此刻想要的」（watch_rules.rs 每隔一会儿算一次）。和浮岛带的锁同一套做法，只是局的来路记成 "rule:"
+    pub async fn rule_lock_sync(&self, want: Option<IslandLockWant>) -> Result<IslandLockSyncResult, String> {
+        self.scheduled_lock_sync(RULE_PREFIX, want).await
+    }
+
+    /// 到点自动开的锁（浮岛 / 监督规则）共用的对齐：prefix 是这一路的来路。
+    /// 正在进行的局不是这一路的（手动开的、或另一路自动开的）→ 不动它，这次不开
+    async fn scheduled_lock_sync(&self, prefix: &str, want: Option<IslandLockWant>) -> Result<IslandLockSyncResult, String> {
         let conn = self.conn.lock().await;
         let t = now();
         let active = current_session(&conn)?;
         let mut changed = false;
 
         if let Some(session) = &active {
-            if !session.protocol_id.starts_with(ISLAND_PREFIX) {
+            if !session.protocol_id.starts_with(prefix) {
                 return Ok(IslandLockSyncResult {
                     state: "skipped",
                     reason: Some(format!("「{}」这一局正在进行", session.protocol_name)),
@@ -587,8 +694,8 @@ impl Database {
                     changed: false,
                 });
             }
-            let same = req.want.as_ref().is_some_and(|w| {
-                session.protocol_id == format!("{ISLAND_PREFIX}{}", w.island_id) && session.rules.source_rev == w.rev
+            let same = want.as_ref().is_some_and(|w| {
+                session.protocol_id == format!("{prefix}{}", w.island_id) && session.rules.source_rev == w.rev
             });
             if same {
                 return Ok(IslandLockSyncResult { state: "running", reason: None, session: active, changed: false });
@@ -597,7 +704,7 @@ impl Database {
             changed = true;
         }
 
-        let Some(want) = req.want else {
+        let Some(want) = want else {
             return Ok(IslandLockSyncResult { state: if changed { "ended" } else { "idle" }, reason: None, session: None, changed });
         };
 
@@ -618,7 +725,7 @@ impl Database {
             }
         };
 
-        let protocol_id = format!("{ISLAND_PREFIX}{}", want.island_id);
+        let protocol_id = format!("{prefix}{}", want.island_id);
         let today = t.format("%Y-%m-%d").to_string();
         let stopped_today: Vec<String> = {
             let mut stmt = conn

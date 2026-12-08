@@ -1762,10 +1762,31 @@ async fn delete_goal(
 async fn get_context_feed(
     State(s): State<ApiState>,
 ) -> Json<ApiResponse<Vec<ContextFeedItem>>> {
-    match s.db.context_feed().await {
-        Ok(items) => Json(ApiResponse::ok(items)),
-        Err(e)    => Json(ApiResponse::error(&e)),
+    let mut items = match s.db.context_feed().await {
+        Ok(items) => items,
+        Err(e)    => return Json(ApiResponse::error(&e)),
+    };
+    // 迁移以后新记的想法卡片只在笔记里：补进来，Fairy 的老工具才找得到
+    match s.db.notes_thoughts_for_legacy_feed().await {
+        Ok(extra) => {
+            items.extend(extra.into_iter().map(|t| ContextFeedItem {
+                id: t.id,
+                kind: "thought".to_string(),
+                text: t.text,
+                title: None,
+                cover_url: None,
+                bvid: None,
+                ref_path: None,
+                source_label: None,
+                source_card_id: t.source_id,
+                created_at: t.created_at,
+                link_broken: false,
+            }));
+            items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        }
+        Err(e) => log::warn!("[Notes] 读笔记里的想法卡片失败: {}", e),
     }
+    Json(ApiResponse::ok(items))
 }
 
 #[derive(Deserialize)]
@@ -1780,6 +1801,16 @@ async fn add_context_card(
     State(s): State<ApiState>,
     Json(body): Json<AddContextCardBody>,
 ) -> Json<ApiResponse<String>> {
+    // 新记的想法卡片直接进笔记（旧表不再进新卡）。带 created_at 的是老的迁移脚本，照旧走旧表
+    if body.created_at.is_none() {
+        return match s.db.notes_fairy_thought(&body.text, body.source_card_id.as_deref()).await {
+            Ok(id) => {
+                let _ = s.app_handle.emit("notes:index-changed", ());
+                Json(ApiResponse::ok(id))
+            }
+            Err(e) => Json(ApiResponse::error(&e)),
+        };
+    }
     let id = uuid::Uuid::new_v4().to_string();
     let created_at = body.created_at.unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
     match s.db.add_context_card(&id, &body.text, body.source_label.as_deref(), body.source_card_id.as_deref(), &created_at).await {
@@ -1824,6 +1855,16 @@ async fn add_binding(
     let anchors: Vec<(String, String)> = body.anchors.into_iter()
         .map(|a| (a.keyword, a.category))
         .collect();
+    // 卡在笔记里：句子挂到卡片上游离着，等整理时再归到锚点底下
+    if s.db.notes_is_thought_page(&body.card_id).await {
+        return match s.db.notes_add_loose_sentences(&body.card_id, &anchors).await {
+            Ok(rows) => {
+                let _ = s.app_handle.emit("notes:index-changed", ());
+                Json(ApiResponse::ok(loose_binding(&body.card_id, &body.selected_text, &body.user_speech, rows)))
+            }
+            Err(e) => Json(ApiResponse::error(&e)),
+        };
+    }
     match s.db.add_anchor_binding(
         &body.card_id, body.start_pos, body.end_pos,
         &body.selected_text, &body.user_speech, &anchors,
@@ -1834,11 +1875,32 @@ async fn add_binding(
     }
 }
 
+/// 笔记里一张想法卡片的句子，装成旧入口认识的一条「整卡绑定」
+fn loose_binding(card_id: &str, selected_text: &str, user_speech: &str, rows: Vec<crate::notes_loose::CardSentence>) -> BindingRow {
+    BindingRow {
+        id: format!("note-{}", card_id),
+        card_id: card_id.to_string(),
+        start_pos: 0,
+        end_pos: selected_text.chars().count() as i64,
+        selected_text: selected_text.to_string(),
+        user_speech: user_speech.to_string(),
+        created_at: chrono::Utc::now().to_rfc3339(),
+        anchors: rows.into_iter().map(|r| AnchorRef { id: r.id, keyword: r.text, category: r.category }).collect(),
+    }
+}
+
 async fn get_card_bindings(
     State(s): State<ApiState>,
     Path(id): Path<String>,
 ) -> Json<ApiResponse<Vec<BindingRow>>> {
     match s.db.list_bindings_for_card(&id).await {
+        Ok(rows) if rows.is_empty() && s.db.notes_is_thought_page(&id).await => {
+            match s.db.notes_card_sentences(&id).await {
+                Ok(sentences) if !sentences.is_empty() => Json(ApiResponse::ok(vec![loose_binding(&id, "", "", sentences)])),
+                Ok(_) => Json(ApiResponse::ok(Vec::new())),
+                Err(e) => Json(ApiResponse::error(&e)),
+            }
+        }
         Ok(rows) => Json(ApiResponse::ok(rows)),
         Err(e)   => Json(ApiResponse::error(&e)),
     }
@@ -1878,6 +1940,20 @@ async fn update_context_card(
     let text = body.text.trim().to_string();
     if text.is_empty() {
         return Json(ApiResponse::error("正文不能为空"));
+    }
+    if s.db.notes_is_thought_page(&id).await {
+        let req = crate::notes::UpdateNotePageRequest {
+            content: Some(crate::notes::text_to_blocks(&text)),
+            content_text: Some(text),
+            ..Default::default()
+        };
+        return match s.db.notes_update_page(&id, req).await {
+            Ok(_) => {
+                let _ = s.app_handle.emit("notes:index-changed", ());
+                Json(ApiResponse::ok(()))
+            }
+            Err(e) => Json(ApiResponse::error(&e)),
+        };
     }
     match s.db.update_context_card_text(&id, &text, body.source_label.as_deref()).await {
         Ok(_)  => Json(ApiResponse::ok(())),

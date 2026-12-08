@@ -1,0 +1,168 @@
+/* ══════════════════════════════════════════════
+   协议志 · 监督规则（卡片、展开来改的那一块、名单里的小牌和挑选面板）
+   规则没有单独的页面：这些东西都长在协议制定里、设备条文的下面。
+   钛合金机体语言见 styles/titanium.css：卡片是凸起的钛片，时段是亮着的读数，开关是下沉槽里的滑块。不用左侧竖线。
+   ══════════════════════════════════════════════ */
+
+.wr-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wr-small { height: 28px; padding: 0 11px; font-size: 12px; gap: 5px; }
+.wr-select { width: auto; min-width: 150px; max-width: 280px; height: 28px; font-size: 12.5px; cursor: pointer; }
+.wr-select option { background: #1D1B19; color: var(--ti-text); }
+
+/* ── 规则卡片 ── */
+.wr-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; }
+.wr-card {
+  padding: 13px 15px 12px; border-radius: 9px; cursor: pointer;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.012)), #1D1B19;
+  box-shadow: 0 0 0 1px #080807, inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 6px 14px rgba(0, 0, 0, 0.45);
+  transition: box-shadow 0.12s;
+}
+.wr-card:hover { box-shadow: 0 0 0 1px #080807, 0 0 0 2px rgba(255, 255, 255, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 6px 14px rgba(0, 0, 0, 0.45); }
+.wr-card[data-open="1"] { box-shadow: 0 0 0 1px #080807, 0 0 0 2px rgba(255, 138, 76, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 6px 14px rgba(0, 0, 0, 0.5); }
+/* 「新规则」：和卡片一样大的一格，虚线框 */
+.wr-card-new {
+  min-height: 118px; display: flex; align-items: center; justify-content: center; gap: 8px;
+  border: 1px dashed rgba(255, 255, 255, 0.22); background: transparent; box-shadow: none;
+  color: var(--ti-text-dim); font: inherit; font-size: 14px; font-weight: 700;
+}
+.wr-card-new:hover { border-color: rgba(255, 138, 76, 0.6); color: var(--ti-text); box-shadow: none; }
+.wr-card-top { display: flex; align-items: center; gap: 10px; }
+.wr-card-name { flex: 1; min-width: 0; font-size: 15.5px; font-weight: 900; font-style: italic; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wr-card-time { margin-top: 8px; font-family: var(--ti-font-mono); font-size: 21px; font-weight: 500; letter-spacing: 0.01em; color: var(--ti-led); text-shadow: 0 0 12px rgba(255, 130, 60, 0.3); }
+.wr-card[data-off="1"] .wr-card-time { color: #6E6964; text-shadow: none; }
+.wr-card-foot { margin-top: 10px; display: flex; flex-direction: column; align-items: flex-start; gap: 7px; }
+.wr-card-note { font-size: 11.5px; color: var(--ti-text-faint); }
+
+/* 24 小时的带子：管的那一段亮着 */
+.wr-bar { position: relative; height: 6px; margin-top: 9px; border-radius: 3px; background: var(--ti-well); box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.9), 0 1px 0 rgba(255, 255, 255, 0.06); overflow: hidden; }
+.wr-bar-seg { position: absolute; top: 0; bottom: 0; background: var(--ti-led); }
+.wr-card[data-off="1"] .wr-bar-seg { background: #5A5650; }
+.wr-bar-ticks { display: flex; justify-content: space-between; margin-top: 4px; font-family: var(--ti-font-mono); font-size: 10px; color: var(--ti-text-faint); }
+
+.wr-days { display: inline-flex; gap: 3px; }
+.wr-days i { width: 17px; height: 17px; border-radius: 3px; font-style: normal; font-size: 10.5px; display: flex; align-items: center; justify-content: center; color: #5D5852; background: var(--ti-well); }
+.wr-days i[data-on="1"] { color: #140A04; font-weight: 900; background: #B9B3AA; }
+
+/* 开关：下沉槽里一块会滑的钛片，开着时槽底亮橙 */
+.wr-switch {
+  flex-shrink: 0; position: relative; width: 40px; height: 22px; padding: 0;
+  border: none; border-radius: 11px; cursor: pointer;
+  background: var(--ti-well);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.95), 0 1px 0 rgba(255, 255, 255, 0.07);
+  transition: background 0.12s;
+}
+.wr-switch[aria-checked="true"] { background: var(--ti-led); }
+.wr-switch-knob {
+  position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%;
+  background: linear-gradient(180deg, #5A5650, #34312D);
+  box-shadow: 0 0 0 1px #080807, inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  transition: left 0.12s;
+}
+.wr-switch[aria-checked="true"] .wr-switch-knob { left: 21px; }
+
+/* ── 展开来改的那一块：下沉的一片，里面分几段 ── */
+.wr-panel {
+  padding: 16px 18px 18px; border-radius: 9px;
+  background: rgba(0, 0, 0, 0.3);
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.8), 0 1px 0 rgba(255, 255, 255, 0.06);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.wr-panel-name {
+  flex: 1; min-width: 0; height: 34px; padding: 0 8px; margin-left: -8px;
+  border: none; border-radius: 5px; outline: none; background: transparent;
+  color: var(--ti-text); font: inherit; font-size: 21px; font-weight: 900; font-style: italic;
+}
+.wr-panel-name:hover { background: rgba(255, 255, 255, 0.04); }
+.wr-panel-name:focus { background: var(--ti-well); box-shadow: 0 0 0 1px rgba(255, 138, 76, 0.5); }
+
+.wr-block { margin-top: 14px; }
+.wr-block-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 9px; }
+.wr-block-title { font-size: 13.5px; font-weight: 800; color: var(--ti-text); }
+
+/* 时刻：亮着的读数，点进去改 */
+.wr-clock {
+  height: 34px; padding: 0 8px; border: none; border-radius: 5px; outline: none;
+  background: var(--ti-well); color: var(--ti-led);
+  font-family: var(--ti-font-mono); font-size: 19px; font-weight: 500;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.95), 0 1px 0 rgba(255, 255, 255, 0.07);
+  color-scheme: dark;
+}
+.wr-clock:focus { box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.95), 0 0 0 1px rgba(255, 138, 76, 0.5); }
+
+/* 碰了怎么办：三块并排，每块一句人话 */
+.wr-options { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.wr-option {
+  padding: 10px 12px; border: none; border-radius: 7px; cursor: pointer; text-align: left;
+  display: flex; flex-direction: column; gap: 3px;
+  font: inherit; color: var(--ti-text);
+  background: linear-gradient(180deg, #2E2B28, #22201D);
+  box-shadow: 0 0 0 1px #080807, inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+.wr-option b { font-size: 14px; }
+.wr-option span { font-size: 11.5px; line-height: 1.5; color: var(--ti-text-faint); }
+.wr-option:hover { box-shadow: 0 0 0 1px #080807, 0 0 0 2px rgba(255, 255, 255, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.1); }
+.wr-option[aria-pressed="true"] { box-shadow: 0 0 0 1px #080807, 0 0 0 2px rgba(255, 138, 76, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.16); }
+.wr-option[aria-pressed="true"] b { color: var(--ti-led); }
+
+/* ── 名单里的小牌 ── */
+.wr-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 6px; }
+.wr-tile {
+  display: flex; align-items: center; gap: 2px; min-height: 44px; padding-right: 4px; border-radius: 7px;
+  background: linear-gradient(180deg, #2E2B28, #22201D);
+  box-shadow: 0 0 0 1px #080807, inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+.wr-tile[data-open="1"] { box-shadow: 0 0 0 1px #080807, 0 0 0 2px rgba(255, 138, 76, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.14); }
+.wr-tile-main {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px;
+  padding: 6px 4px 6px 9px; border: none; background: transparent;
+  color: var(--ti-text); font: inherit; text-align: left; cursor: pointer;
+}
+.wr-tile-body { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.wr-tile-name { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wr-tile-limit { font-size: 11px; color: var(--ti-text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wr-tile-limit[data-set="1"] { color: var(--ti-led); }
+.wr-tile-add {
+  justify-content: center; gap: 6px; padding: 0 12px; cursor: pointer;
+  border: 1px dashed rgba(255, 255, 255, 0.2); background: transparent; box-shadow: none;
+  color: var(--ti-text-dim); font: inherit; font-size: 12.5px;
+}
+.wr-tile-add:hover, .wr-tile-add[aria-pressed="true"] { border-color: rgba(255, 138, 76, 0.6); color: var(--ti-text); }
+
+/* 条目前面的小标：分类是圆的，应用和网站是方的 */
+.wr-mark {
+  flex-shrink: 0; width: 24px; height: 24px; border-radius: 6px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 11.5px; font-weight: 900; color: #140A04; background: #A8A39C;
+}
+.wr-mark[data-kind="tag"] { border-radius: 50%; background: #D9B36A; }
+.wr-mark[data-kind="site"] { background: #8FC7B4; }
+
+/* 小牌下面展开的东西：限制、挑选面板 */
+.wr-under { margin-top: 8px; padding: 12px 14px; border-radius: 7px; background: rgba(0, 0, 0, 0.3); box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.8); }
+.wr-under-title { font-size: 12.5px; font-weight: 700; margin-bottom: 10px; }
+.wr-limits { display: flex; flex-direction: column; gap: 8px; }
+
+.wr-picks { margin-top: 8px; max-height: 280px; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 2px; }
+.wr-pick {
+  display: flex; align-items: center; gap: 9px; min-width: 0;
+  padding: 6px 8px; border: none; border-radius: 5px; background: transparent;
+  color: var(--ti-text); font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+}
+.wr-pick:hover { background: rgba(255, 255, 255, 0.06); }
+.wr-pick-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wr-pick-note { flex-shrink: 0; font-size: 11px; color: var(--ti-text-faint); }
+.wr-check {
+  flex-shrink: 0; width: 16px; height: 16px; border-radius: 4px;
+  display: inline-flex; align-items: center; justify-content: center; color: #140A04;
+  background: var(--ti-well); box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.9), 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.wr-check[data-on="1"] { background: var(--ti-led); box-shadow: none; }
+
+/* 名单的名字：一行小字里能改的那一格 */
+.wr-preset-line { margin-top: 10px; }
+.wr-inline-input {
+  width: 180px; height: 26px; padding: 0 8px; border: none; border-radius: 4px; outline: none;
+  background: transparent; color: var(--ti-text-dim); font: inherit; font-size: 12.5px;
+  border-bottom: 1px dashed rgba(255, 255, 255, 0.18);
+}
+.wr-inline-input:focus { background: var(--ti-well); border-bottom-color: transparent; box-shadow: 0 0 0 1px rgba(255, 138, 76, 0.5); }

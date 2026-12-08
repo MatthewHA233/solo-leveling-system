@@ -56,7 +56,8 @@ export default function ContextLibraryView() {
     // 两路分开拉：视频列表拉不到（后端旧 / 没开）时，已经生成的页面照样能列出来
     const [feed, made] = await Promise.allSettled([fetchContextFeed(), fetchContextPages()])
     if (feed.status === 'fulfilled') setVideos(feed.value.filter((f) => f.kind === 'bili_transcript'))
-    if (made.status === 'fulfilled') setPages(made.value)
+    // 只要 B 站来的：别的来源各有自己的表
+    if (made.status === 'fulfilled') setPages(made.value.filter((p) => p.sourceKind === 'bili'))
     setError(
       feed.status === 'rejected' ? `读不到转录过的视频：${errorText(feed.reason)}`
         : made.status === 'rejected' ? `读不到已经生成的语境页：${errorText(made.reason)}`

@@ -6,7 +6,7 @@ import { listen } from '@tauri-apps/api/event'
 import { fetchPerceptionSpans, type PerceptionSpan } from '../../../lib/local-api'
 import {
   cancelStop, createProtocol, deleteProtocol, fetchCurrentSession, fetchProtocols, fetchSessionsForDate,
-  requestStop, SESSION_CHANGED_EVENT, startSession, updateProtocol,
+  PROTOCOLS_CHANGED_EVENT, requestStop, SESSION_CHANGED_EVENT, updateProtocol,
   type LockProtocol, type LockProtocolPatch, type LockSession,
 } from '../../../lib/protocol-api'
 
@@ -24,7 +24,6 @@ export interface ProtocolLockData {
   readonly create: (name: string) => Promise<LockProtocol | null>
   readonly update: (id: string, patch: LockProtocolPatch) => void
   readonly remove: (id: string) => Promise<void>
-  readonly start: (protocolId: string, minutes: number | null) => Promise<void>
   readonly stop: () => Promise<void>
   readonly cancel: () => Promise<void>
 }
@@ -95,6 +94,12 @@ export function useProtocolLock(): ProtocolLockData {
     fetchProtocols().then(setProtocols).catch(report)
   }, [report])
 
+  // 协议页之外新建或改了协议（Fairy 立的）：重拉列表
+  useEffect(() => {
+    window.addEventListener(PROTOCOLS_CHANGED_EVENT, reloadProtocols)
+    return () => window.removeEventListener(PROTOCOLS_CHANGED_EVENT, reloadProtocols)
+  }, [reloadProtocols])
+
   const create = useCallback(async (name: string) => {
     try {
       const p = await createProtocol(name)
@@ -135,14 +140,12 @@ export function useProtocolLock(): ProtocolLockData {
     }
   }, [refreshSessions, report])
 
-  const start = useCallback((protocolId: string, minutes: number | null) =>
-    runSession(() => startSession(protocolId, minutes)), [runSession])
   const stop = useCallback(() => runSession(requestStop), [runSession])
   const cancel = useCallback(() => runSession(cancelStop), [runSession])
   const clearError = useCallback(() => setError(null), [])
 
   return {
     protocols, session, todaySessions, todaySpans, loading, error, clearError,
-    create, update, remove, start, stop, cancel,
+    create, update, remove, stop, cancel,
   }
 }

@@ -67,6 +67,20 @@ export interface AppUsage {
   readonly seconds: number
 }
 
+/** 协议页之外的代码（比如 Fairy）新建或改了协议：协议页收到后重拉列表 */
+export const PROTOCOLS_CHANGED_EVENT = 'solevup:protocols-changed'
+
+export function announceProtocolsChanged(): void {
+  window.dispatchEvent(new CustomEvent(PROTOCOLS_CHANGED_EVENT))
+}
+
+/** Fairy 刚立了或改了某份协议：协议志切到协议页并选中它，让主人看到 */
+export const PROTOCOL_FOCUS_EVENT = 'solevup:protocol-focus'
+
+export function announceProtocolFocus(protocolId: string): void {
+  window.dispatchEvent(new CustomEvent(PROTOCOL_FOCUS_EVENT, { detail: protocolId }))
+}
+
 /** 后端广播：开局 / 结束 / 申请结束 / 到点 */
 export const SESSION_CHANGED_EVENT = 'protocol:session-changed'
 

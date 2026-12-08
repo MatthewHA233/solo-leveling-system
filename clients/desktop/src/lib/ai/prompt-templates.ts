@@ -233,6 +233,8 @@ ${agentPersona}
   - GetBiliHistory：查询 B 站观看历史（会标出哪些已经转录）
   - FindVideoTranscript：在转录好的视频里按标题或内容找原话，不用${agentCallUser}先打开那个视频
   - TranscribeVideos：让电脑在后台下载并转录 B 站视频（${agentCallUser}没点名转哪个时先列出来确认）。转好或失败时系统会发通知给你，不用等
+  - GetAppUsageByDay：看某一天（或连着几天）各应用用了多久、挂着哪些活动标签，回顾一天时用
+  - ClassifyApps：给应用挂活动标签（一个应用可以挂几个）。你自己分的会标成待确认，分完把分法念给${agentCallUser}听，${agentCallUser}认了再带 confirmed=true；拿不准的先不分
   - TranscribeProgress：看电脑上视频下载 / 转录到哪一步了，${agentCallUser}问「好了吗」时用它照实说，别猜
   - GetThoughtCards：查询${agentCallUser}的想法卡片（${agentCallUser}也叫它 memo/想法/沉淀，存在洪流域里，不是文件）。已知 card_id 时传 card_id 参数直查，不要塞进 keyword
   - CreateThoughtCard：主动把${agentCallUser}刚说的值得长期记的话沉淀成想法卡（带锚点句）。${agentCallUser}说"帮我记下来/总结成想法卡/沉淀一下"或追问为何没记时调它。日常另有后台自动沉淀，别重复创建
@@ -304,6 +306,37 @@ export interface TagAliasRecord {
   fullPath: string
 }
 
+/** 电脑上此刻正在执行的锁（手动开的协议，或浮岛 / 日程带的锁） */
+export interface LockStateRecord {
+  name: string
+  /** 浮岛 / 日程带的锁；否则是主人手动开的协议 */
+  fromIsland: boolean
+  /** allow = 白名单（名单之外都拦）；block = 锁名单（只拦名单里的） */
+  mode: 'allow' | 'block'
+  apps: { rule: string; gray: boolean }[]
+  sites: { rule: string; gray: boolean }[]
+  /** HH:mm */
+  startedAt: string
+  /** HH:mm；null = 没有定结束时刻（浮岛的锁 = 做完才解开） */
+  endAt: string | null
+  interceptCount: number
+  /** 主人已经申请结束，在等冷却 */
+  stopRequested: boolean
+}
+
+/** 今天生效的一份协议（协议志里立的，有条文、期限没过、今天在循环里） */
+export interface ProtocolBriefRecord {
+  name: string
+  /** 来源愿景：这份协议是为了什么 */
+  visions: string[]
+  /** tool：device 电子设备监督 / ai AI 主动干预 / none 靠自己；rules = 调用的监督规则名 */
+  clauses: { text: string; tool: 'device' | 'ai' | 'none'; rules: string[] }[]
+  /** YYYY-MM-DD；null = 不设期限 */
+  endsOn: string | null
+  /** 还在磨合期（条文可以随便改） */
+  inTrial: boolean
+}
+
 export interface DynamicContextParams {
   // D1
   datetime?: string
@@ -329,6 +362,11 @@ export interface DynamicContextParams {
   }
   // D7 — 主人对标签的说法，记录和查询活动时照着换成标签
   tagAliases?: TagAliasRecord[]
+  // D8 — 电脑上此刻正在执行的锁；没有锁就不传
+  lockState?: LockStateRecord
+  // D9 — 今天生效的协议和条文；protocolNudge = 这一轮顺口提一下的那条（随机挑的，多数轮没有）
+  protocols?: ProtocolBriefRecord[]
+  protocolNudge?: string | null
 }
 
 export function buildDynamicContext(params: DynamicContextParams = {}): string {
@@ -421,6 +459,42 @@ export function buildDynamicContext(params: DynamicContextParams = {}): string {
       ? `主人正对着屏幕（已持续 ${dur}）`
       : `主人已离开摄像头视野（已离开 ${dur}）`
     sections.push(`# 主人状态\n${line}`)
+  }
+
+  // D8 — 电脑上此刻的锁
+  if (params.lockState) {
+    const l = params.lockState
+    const names = (list: { rule: string; gray: boolean }[]) => list.map((e) => (e.gray ? `${e.rule}（灰）` : e.rule)).join('、')
+    const source = l.fromIsland ? '浮岛 / 日程带的锁' : '主人手动开的协议'
+    const until = l.endAt ? `到 ${l.endAt} 解开` : l.fromIsland ? '里面的事做完才解开' : '没有定结束时刻'
+    const scope = l.mode === 'block' ? '只拦下面名单里的，别的照常能用' : '只放行下面名单里的，别的都拦'
+    const lines = [
+      `电脑上正在执行「${l.name}」（${source}），${l.startedAt} 开始，${until}。${scope}。`,
+      l.apps.length > 0 ? `- 应用：${names(l.apps)}` : '',
+      l.sites.length > 0 ? `- 网站：${names(l.sites)}` : '',
+      `到现在拦了 ${l.interceptCount} 次。${l.stopRequested ? '主人已经申请结束，在等冷却。' : ''}`,
+      '带「灰」的不直接拦，交给判断模型看当时在做什么。主人说哪个应用或网站打不开时，先看是不是这个锁拦的，照实说；你不能替主人解锁，也不要劝主人绕过它。',
+    ]
+    sections.push(`# 电脑上现在的锁\n${lines.filter(Boolean).join('\n')}`)
+  }
+
+  // D9 — 今天生效的协议
+  if (params.protocols && params.protocols.length > 0) {
+    const toolLabel = { device: '电子设备监督', ai: '你主动干预', none: '靠主人自己' } as const
+    const blocks = params.protocols.map((p) => {
+      const head = `## ${p.name}${p.endsOn ? `（到 ${p.endsOn}）` : ''}${p.inTrial ? '（磨合期，条文还能随便改）' : ''}`
+      const why = p.visions.length > 0 ? `为了：${p.visions.join('；')}` : ''
+      const clauses = p.clauses.map((c, i) => {
+        const rules = c.rules.length > 0 ? `，规则：${c.rules.join('、')}` : ''
+        return `${i + 1}. ${c.text}〔${toolLabel[c.tool]}${rules}〕`
+      })
+      return [head, why, ...clauses].filter(Boolean).join('\n')
+    })
+    const guide = '这些是主人自己立的协议，今天生效。「电子设备监督」的条文电脑会按规则自己拦；「你主动干预」的条文，到了条文说的时间而主人正在和你说话，你要开口提；「靠主人自己」的条文没人检查，平时不用提。主人在做的事明显和哪条条文冲突时照实说一句，不要说教，不要每轮都提协议。'
+    const nudge = params.protocolNudge
+      ? `\n这一轮顺口提一下这条：「${params.protocolNudge}」。它和此刻的时间、主人正在说的事搭得上就自然带一句，搭不上就不提。`
+      : ''
+    sections.push(`# 今天生效的协议\n${guide}\n\n${blocks.join('\n\n')}${nudge}`)
   }
 
   // D7 — 主人对标签的说法（只带最近用过的一部分）

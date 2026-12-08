@@ -15,6 +15,10 @@ import {
 } from '../../lib/notes-api'
 import Tooltip from '../Tooltip'
 import AnchorBacklinks from './AnchorBacklinks'
+import AnchorKin from './AnchorKin'
+import AnchorMentions from './AnchorMentions'
+import AnchorOrigins from './AnchorOrigins'
+import AnchorStarMap from './AnchorStarMap'
 import EmojiPicker from './EmojiPicker'
 import Floating from './Floating'
 import NoteEditor from './editor/NoteEditor'
@@ -27,7 +31,8 @@ import { AnchorMark } from './editor/anchor-mark'
 import NoteSideColumn from './NoteSideColumn'
 import { refreshArticleSummary } from './article-summary'
 import { insertThought } from './editor/thought-marks'
-import { CONTEXTS_VIEW, THOUGHTS_VIEW } from './NoteSidebar'
+import { CONTEXTS_VIEW, DOCS_VIEW, THOUGHTS_VIEW } from './NoteSidebar'
+import { AI_DOC_SOURCE_KIND } from './DocLibraryView'
 import PopMenu from './PopMenu'
 import type { NoteTree } from './use-note-tree'
 
@@ -327,14 +332,28 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
       })
   }
 
-  const addSentence = () => {
+  // 在正文最后添一块（话题 / 锚点句），光标落进去
+  const addAtEnd = (type: 'anchorSentence' | 'topic') => {
     const ed = editorRef.current
     if (!ed) return
     const last = ed.document[ed.document.length - 1]
     if (!last) return
-    const [added] = ed.insertBlocks([{ type: 'anchorSentence' }], last, 'after')
+    const [added] = ed.insertBlocks([{ type }], last, 'after')
     if (added) ed.setTextCursorPosition(added, 'end')
     ed.focus()
+  }
+
+  // 锚点页的两种看法：文档（能改）/ 星图（照块树画出来，只看）
+  const [anchorMode, setAnchorMode] = useState<'doc' | 'map'>('doc')
+  const [mapBlocks, setMapBlocks] = useState<readonly unknown[]>([])
+  useEffect(() => { setAnchorMode('doc') }, [pageId])
+  const showMap = () => {
+    setMapBlocks(editorRef.current?.document ?? page?.content ?? [])
+    setAnchorMode('map')
+  }
+  const backToBlock = (blockId: string) => {
+    setAnchorMode('doc')
+    if (blockId) window.setTimeout(() => openNotePage(pageId, blockId), 0)
   }
 
   if (loadError) {
@@ -352,7 +371,8 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
   const crumbs = live ? ancestorsOf(pageId, tree.index.byId) : []
   // 语境页、单独写的想法卡片不在页面树里，它们的上一级是那张表：顶条最前面放它，点了回去
   const homeCrumb = trashed ? null
-    : kind === 'context' ? { id: CONTEXTS_VIEW, icon: null, title: sourceKind === 'bili' ? '语境库·B站' : '语境库' }
+    : kind === 'context' && sourceKind === AI_DOC_SOURCE_KIND ? { id: DOCS_VIEW, icon: null, title: '本地笔记' }
+      : kind === 'context' ? { id: CONTEXTS_VIEW, icon: null, title: sourceKind === 'bili' ? '语境库·B站' : '语境库' }
       : kind === 'thought' ? { id: THOUGHTS_VIEW, icon: null, title: '想法卡片' }
         : null
   const coverBg = coverBackground(cover)
@@ -428,6 +448,22 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
               <span className="nt-kind-note">来源：{sourceKind === 'bili' ? 'B 站视频' : sourceKind} · {sourceId}</span>
             </div>
           )}
+          {kind === 'anchor' && !embedded && !trashed && (
+            <>
+              <AnchorKin
+                anchorId={pageId}
+                index={tree.index}
+                onCreateChild={async (childTitle) => { await tree.create(pageId, { title: childTitle, kind: 'anchor' }) }}
+              />
+              <AnchorOrigins anchorId={pageId} />
+              <div className="nt-anchor-modes">
+                <button type="button" className="nt-mode-key" data-on={anchorMode === 'doc' ? '1' : undefined} onClick={() => setAnchorMode('doc')}>文档</button>
+                <button type="button" className="nt-mode-key" data-on={anchorMode === 'map' ? '1' : undefined} onClick={showMap}>星图</button>
+              </div>
+              {anchorMode === 'map' && <AnchorStarMap title={title} blocks={mapBlocks} onOpen={backToBlock} />}
+            </>
+          )}
+          <div className="nt-doc-part" style={{ display: kind === 'anchor' && anchorMode === 'map' ? 'none' : 'contents' }}>
           <EditorBoundary>
             <NoteEditor
               key={pageId}
@@ -446,14 +482,21 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
           {sideShown && (
             <NoteSideColumn editor={sideEditor} pageId={pageId} scrollRef={scrollRef} readOnly={trashed} onError={tree.reportError} onCreateAnchor={createAnchor} />
           )}
+          {kind === 'anchor' && !trashed && (
+            <div className="nt-add-sentence">
+              <button type="button" className="nt-ghost-key" onClick={() => addAtEnd('topic')}>
+                <Plus size={13} />问一个问题
+              </button>
+              <button type="button" className="nt-ghost-key" onClick={() => addAtEnd('anchorSentence')}>
+                <Plus size={13} />添一条锚点句
+              </button>
+            </div>
+          )}
+          </div>
           {kind === 'anchor' && (
             <>
-              {!trashed && (
-                <button type="button" className="nt-ghost-key nt-add-sentence" onClick={addSentence}>
-                  <Plus size={13} />添一条锚点句
-                </button>
-              )}
               <AnchorBacklinks anchorId={pageId} refreshKey={savedTick} sentences={sentences} />
+              {!embedded && <AnchorMentions anchorId={pageId} title={title} aliases={page.aliases} readOnly={trashed} refreshKey={savedTick} />}
             </>
           )}
         </div>

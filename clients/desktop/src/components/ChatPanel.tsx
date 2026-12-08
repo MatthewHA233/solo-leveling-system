@@ -11,7 +11,7 @@
 
 import { useCallback, useMemo, useRef, useEffect, useState, type MutableRefObject } from 'react'
 import { useChatWindow } from './chat-window'
-import { MessageSquare, Camera, Eye, Volume2, VolumeX, Bug, Radio, History, X, Play, Pause, ImagePlus } from 'lucide-react'
+import { MessageSquare, Camera, Eye, Volume2, VolumeX, Bug, Radio, History, X, Play, Pause, ImagePlus, Square } from 'lucide-react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { createPortal } from 'react-dom'
@@ -33,6 +33,7 @@ import ToolCallRow, { CompactRow, ContextRow } from './ToolCallRow'
 import { compactNotice } from '../lib/agent/chat-history'
 import LedSegments from './ui/LedSegments'
 import FairyMarkdown from './FairyMarkdown'
+import NoteProposalCards from './NoteProposalCards'
 
 // ── 可调旋钮 ──
 const TEXT_SIZE = 13.5
@@ -99,6 +100,8 @@ interface Props {
   readonly messages: readonly ChatMessage[]
   readonly isProcessing: boolean
   readonly onSend: (text: string, images: readonly PendingImage[]) => void
+  /** 停掉正在进行的回复和朗读（停止键、Esc） */
+  readonly onStop?: () => void
   /** 语音发送时取走待发的图片（面板把取图函数写进这里） */
   readonly takeVoiceImagesRef?: MutableRefObject<() => readonly PendingImage[]>
   /** 呼号来自 AI 人设配置（名称 / 称呼用户为），不硬编码 */
@@ -133,7 +136,7 @@ function parseModalityList(raw: string | null | undefined): string[] {
   }
 }
 
-export default function ChatPanel({ messages, isProcessing, onSend, takeVoiceImagesRef, agentName = 'Fairy', userCallsign = '主人', gazeTarget = null, aiMode = 'regular', onToggleAiMode, cameraReady, cameraPresent, cameraWindowOpen, onToggleCamera, ttsEnabled, onToggleTts, onOpenSessions, sessionsOpen, sessionTitle, fairyState = 'idle', contextRatio = 0 }: Props) {
+export default function ChatPanel({ messages, isProcessing, onSend, onStop, takeVoiceImagesRef, agentName = 'Fairy', userCallsign = '主人', gazeTarget = null, aiMode = 'regular', onToggleAiMode, cameraReady, cameraPresent, cameraWindowOpen, onToggleCamera, ttsEnabled, onToggleTts, onOpenSessions, sessionsOpen, sessionTitle, fairyState = 'idle', contextRatio = 0 }: Props) {
   const [input, setInput] = useState('')
   const [pendingImages, setPendingImages] = useState<readonly PendingImage[]>([])
   const pendingImagesRef = useRef<readonly PendingImage[]>([])
@@ -301,7 +304,8 @@ export default function ChatPanel({ messages, isProcessing, onSend, takeVoiceIma
 
   const handleSend = () => {
     const trimmed = input.trim()
-    if ((!trimmed && pendingImages.length === 0) || isProcessing) return
+    // 回复途中也能发：这句先显示、排着队，Fairy 在工具批次之间或这一轮结束后读到（App.tsx submitTyped）
+    if (!trimmed && pendingImages.length === 0) return
     // 选完图又换了模型：图和字都留着，换回来还能发
     if (pendingImages.length > 0 && !chatModelSeesImages) {
       setImageNote(noImageNote)
@@ -318,10 +322,26 @@ export default function ChatPanel({ messages, isProcessing, onSend, takeVoiceIma
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       handleSend()
+    } else if (e.key === 'Escape' && isProcessing && onStop) {
+      e.preventDefault()
+      onStop()
     }
   }
 
-  const canSend = (input.trim().length > 0 || pendingImages.length > 0) && !isProcessing
+  // 焦点不在任何输入框、也没有别的弹层接走这次按键时，Esc 也停止
+  useEffect(() => {
+    if (!isProcessing || !onStop) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      const active = document.activeElement
+      if (active && active !== document.body) return
+      onStop()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [isProcessing, onStop])
+
+  const canSend = input.trim().length > 0 || pendingImages.length > 0
   const ctxPct = Math.round(Math.min(1, contextRatio) * 100)
 
   return (
@@ -523,6 +543,9 @@ export default function ChatPanel({ messages, isProcessing, onSend, takeVoiceIma
           </div>
         )}
 
+        {/* ── Fairy 提议往笔记里记一条：主人在这里定 ── */}
+        <NoteProposalCards />
+
         {/* ── 正在听（系统时刻：唯一用冷色的地方）── */}
         {listening && <ListeningBar />}
 
@@ -606,7 +629,7 @@ export default function ChatPanel({ messages, isProcessing, onSend, takeVoiceIma
                 e.target.value = ''
               }}
             />
-            <IconButton tip="添加图片（也可以直接粘贴）" disabled={isProcessing} onClick={() => fileInputRef.current?.click()} size={28}>
+            <IconButton tip="添加图片（也可以直接粘贴）" onClick={() => fileInputRef.current?.click()} size={28}>
               <ImagePlus size={13} />
             </IconButton>
             {onToggleAiMode && (
@@ -622,7 +645,20 @@ export default function ChatPanel({ messages, isProcessing, onSend, takeVoiceIma
                 {isOmniMode ? <Radio size={13} /> : <MessageSquare size={13} />}
               </IconButton>
             )}
-            <Tooltip content="发送（Enter）">
+            {isProcessing && onStop && (
+              <Tooltip content="停止回复（Esc）">
+                <button
+                  type="button"
+                  className="ti-key"
+                  aria-label="停止回复"
+                  onClick={onStop}
+                  style={{ height: 32, width: 36, display: 'flex', alignItems: 'center', justifyContent: 'center', color: theme.dangerRed }}
+                >
+                  <Square size={11} fill="currentColor" />
+                </button>
+              </Tooltip>
+            )}
+            <Tooltip content={isProcessing ? '发送（Enter）：Fairy 回复途中发的话先排队，不打断' : '发送（Enter）'}>
               <button
                 type="button"
                 className="ti-key ti-key-primary"

@@ -43,6 +43,8 @@ export interface NotePage extends NotePageMeta {
   readonly authoredAt: string | null
   /** 文章的梗概（模型写的） */
   readonly summary: string
+  /** 锚点的别的说法：全文里找「提到它的地方」时和名字一起找 */
+  readonly aliases: readonly string[]
 }
 
 export interface NoteSearchHit extends NotePageMeta {
@@ -71,6 +73,8 @@ export interface NotePagePatch {
   /** 标成 / 取消「自己写的文章」（只有普通页面可以） */
   readonly authored?: boolean
   readonly summary?: string
+  /** 锚点的别的说法，整份换掉 */
+  readonly aliases?: readonly string[]
 }
 
 /** 一个锚点被引用了几处、里面有几条写了字的锚点句 */
@@ -141,8 +145,20 @@ export interface ThoughtCard {
   readonly contextIcon: string | null
   readonly contextKind: string
   readonly anchors: readonly { readonly id: string; readonly title: string }[]
+  /** 卡片下面的锚点句：正文里点到的那几句 + 挂在卡片上的（Fairy 拟的） */
+  readonly sentences: readonly CardSentence[]
   readonly createdAt: string
   readonly updatedAt: string
+}
+
+/** 想法卡片下面的一句锚点句。anchorId 是 null = 还游离着，没归到哪个锚点底下 */
+export interface CardSentence {
+  readonly id: string
+  /** motive / view / practice，没标是 '' */
+  readonly category: string
+  readonly text: string
+  readonly anchorId: string | null
+  readonly anchorTitle: string
 }
 
 export interface ThoughtDay {
@@ -193,6 +209,7 @@ interface RawPage extends RawMeta {
   context_page_id?: string | null
   authored_at?: string | null
   summary?: string
+  aliases?: string[]
 }
 
 interface RawHit extends RawMeta {
@@ -263,6 +280,7 @@ export async function fetchNotePage(id: string): Promise<NotePage> {
     contextPageId: r.context_page_id ?? null,
     authoredAt: r.authored_at ?? null,
     summary: r.summary ?? '',
+    aliases: r.aliases ?? [],
   }
 }
 
@@ -286,6 +304,7 @@ export function notePatchBody(patch: NotePagePatch): Record<string, unknown> {
     context_page_id: patch.contextPageId,
     authored: patch.authored,
     summary: patch.summary,
+    aliases: patch.aliases,
   }
 }
 
@@ -393,6 +412,103 @@ export async function fetchAnchorSentences(anchorId: string): Promise<AnchorSent
   }))
 }
 
+/** 跨锚点找出来的一句锚点句 */
+export interface SentenceHit {
+  readonly anchorId: string
+  readonly anchorTitle: string
+  readonly blockId: string
+  readonly text: string
+  /** motive / view / practice，没标是 '' */
+  readonly category: string
+  readonly updatedAt: string
+}
+
+/** 所有锚点底下写了字的锚点句，最近改过的在前；可以按类别、按字（句子或锚点名里有）筛 */
+export async function findSentences(opts: { category?: string; query?: string; limit?: number } = {}): Promise<SentenceHit[]> {
+  const qs = new URLSearchParams()
+  if (opts.category) qs.set('category', opts.category)
+  if (opts.query) qs.set('q', opts.query)
+  if (opts.limit) qs.set('limit', String(opts.limit))
+  const rows = await call<{
+    anchor_id: string; anchor_title: string; block_id: string; text: string; category: string; updated_at: string
+  }[]>(`${NOTES}/sentences?${qs.toString()}`)
+  return rows.map((r) => ({
+    anchorId: r.anchor_id, anchorTitle: r.anchor_title, blockId: r.block_id, text: r.text, category: r.category, updatedAt: r.updated_at,
+  }))
+}
+
+/** 某个锚点是由哪一句锚点句产生的（那一句上标了「产生了这个词」） */
+export interface Origin {
+  /** 那一句所在的锚点 */
+  readonly anchorId: string
+  readonly anchorTitle: string
+  readonly blockId: string
+  readonly text: string
+  readonly category: string
+}
+
+export async function fetchAnchorOrigins(anchorId: string): Promise<Origin[]> {
+  const rows = await call<{ anchor_id: string; anchor_title: string; block_id: string; text: string; category: string }[]>(
+    `${NOTES}/anchors/${encodeURIComponent(anchorId)}/origins`,
+  )
+  return rows.map((r) => ({ anchorId: r.anchor_id, anchorTitle: r.anchor_title, blockId: r.block_id, text: r.text, category: r.category }))
+}
+
+/** 全文里提到某个锚点的一处（按字找出来的，不用谁动手标过） */
+export interface Mention {
+  readonly pageId: string
+  readonly pageTitle: string
+  readonly pageIcon: string | null
+  readonly pageKind: string
+  readonly sourceKind: string
+  readonly blockId: string
+  readonly blockText: string
+  /** 这一块里对上的是哪个说法 */
+  readonly word: string
+  /** 这一处已经被亲手标成这个锚点了 */
+  readonly marked: boolean
+  readonly updatedAt: string
+}
+
+export interface MentionList {
+  /** 一共找到多少处（items 可能只给了前面一部分）。已经标成这个锚点的、屏蔽掉的都不算 */
+  readonly total: number
+  /** 屏蔽掉了几条（一条 = 一处，或者一整页） */
+  readonly muted: number
+  /** 实际拿去找的那几个说法（太短的不找） */
+  readonly words: readonly string[]
+  readonly items: readonly Mention[]
+}
+
+export async function fetchAnchorMentions(anchorId: string): Promise<MentionList> {
+  const r = await call<{
+    total: number; muted?: number; words: string[]
+    items: {
+      page_id: string; page_title: string; page_icon: string | null; page_kind: string; source_kind: string
+      block_id: string; block_text: string; word: string; marked: boolean; updated_at: string
+    }[]
+  }>(`${NOTES}/anchors/${encodeURIComponent(anchorId)}/mentions`)
+  return {
+    total: r.total,
+    muted: r.muted ?? 0,
+    words: r.words,
+    items: r.items.map((m) => ({
+      pageId: m.page_id, pageTitle: m.page_title, pageIcon: m.page_icon, pageKind: m.page_kind, sourceKind: m.source_kind,
+      blockId: m.block_id, blockText: m.block_text, word: m.word, marked: m.marked, updatedAt: m.updated_at,
+    })),
+  }
+}
+
+/** 屏蔽一处提到：以后不在这个锚点的「提到」里列出来。不给 blockId = 这一整页都不列 */
+export async function muteMention(anchorId: string, pageId: string, blockId = ''): Promise<void> {
+  await call<null>(`${NOTES}/anchors/${encodeURIComponent(anchorId)}/mentions/mute`, jsonInit('POST', { page_id: pageId, block_id: blockId }))
+}
+
+/** 这个锚点屏蔽过的全部恢复 */
+export async function clearMentionMutes(anchorId: string): Promise<void> {
+  await call<null>(`${NOTES}/anchors/${encodeURIComponent(anchorId)}/mentions/mute`, { method: 'DELETE' })
+}
+
 export async function fetchAnchorBacklinks(anchorId: string): Promise<Backlink[]> {
   const rows = await call<{
     page_id: string; page_title: string; page_icon: string | null; page_kind: string; block_id: string; block_text: string
@@ -429,6 +545,7 @@ interface RawThought {
   context_icon: string | null
   context_kind: string
   anchors: { id: string; title: string }[]
+  sentences?: { id: string; category: string; text: string; anchor_id: string | null; anchor_title: string }[]
   created_at: string
   updated_at: string
 }
@@ -453,6 +570,9 @@ export async function fetchThoughts(opts: { before?: string; limit?: number } = 
     contextIcon: r.context_icon,
     contextKind: r.context_kind,
     anchors: r.anchors,
+    sentences: (r.sentences ?? []).map((s) => ({
+      id: s.id, category: s.category, text: s.text, anchorId: s.anchor_id, anchorTitle: s.anchor_title,
+    })),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   }))

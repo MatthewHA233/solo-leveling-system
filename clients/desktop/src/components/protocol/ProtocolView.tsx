@@ -1,27 +1,26 @@
 // ══════════════════════════════════════════════
-// 协议志：协议（白名单锁机，开局后只放行名单里的应用 / 网站）/ 专注锁（屏蔽组：按时长屏蔽网站和应用）/
+// 协议志：协议（每份协议的呈现和制定；监督规则在制定里、设备条文下面）/ 应用（每天各应用用了多久、挂哪些活动标签）/
 //         清单（滴答清单式的任务树）/ 动机云（动机长出行动的蓝图）
 //   面板标题「协议志」已在主面板凸台上，这里只放视图切换。
 //   动机云逐帧跑膜模拟，不在它那页时卸载，省 CPU / 内存。
-//   专注锁不卸载、只隐藏：屏蔽组的定时到期在它里面每秒检查，卸载了就到点解不了锁。
 //   视图栏右侧「觉醒」：全幅播放开局时生成的觉醒片（AwakenFilm；本机有这部片子才出现）。
 // ══════════════════════════════════════════════
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Play } from 'lucide-react'
 import type { ActivityPalette } from '../../types'
-import type { PerceptionSpan } from '../../lib/local-api'
-import FocusPanel from '../FocusPanel'
+import { PROTOCOL_FOCUS_EVENT } from '../../lib/protocol-api'
 import { theme, ti } from '../../theme'
 import Segmented from '../ui/Segmented'
 import MotiveCloud from '../motive-cloud/MotiveCloud'
 import ChecklistView from './checklist/ChecklistView'
 import LockView from './lock/LockView'
+import AppUsageView from './apps/AppUsageView'
 import AwakenFilm from './AwakenFilm'
 import { useAwakenFilmAvailable } from './use-awaken-film'
 
-type ProtocolSubview = 'lock' | 'focus' | 'checklist' | 'motives'
-const SUBVIEWS: readonly ProtocolSubview[] = ['lock', 'focus', 'checklist', 'motives']
+type ProtocolSubview = 'lock' | 'apps' | 'checklist' | 'motives'
+const SUBVIEWS: readonly ProtocolSubview[] = ['lock', 'apps', 'checklist', 'motives']
 
 const SUBVIEW_KEY = 'slu.protocol.subview'
 
@@ -38,9 +37,6 @@ export interface ProtocolViewProps {
   readonly palette: ActivityPalette
   readonly onPaletteChange: () => void
   readonly onPlanNodesChange?: () => void
-  /** 专注锁：应用规则从昼夜表的全天应用轨道里挑 */
-  readonly selectedDate: Date
-  readonly perceptionSpans: PerceptionSpan[]
 }
 
 export default function ProtocolView(props: ProtocolViewProps) {
@@ -52,6 +48,19 @@ export default function ProtocolView(props: ProtocolViewProps) {
     setSubview(v)
     try { localStorage.setItem(SUBVIEW_KEY, v) } catch { /* 本机存不了就算了 */ }
   }
+
+  // Fairy 刚立了或改了一份协议：切到协议页并选中它（协议页可能还没挂上，所以选中哪份由这里往下传）
+  const [focus, setFocus] = useState<{ id: string; seq: number } | null>(null)
+  useEffect(() => {
+    const onFocus = (e: Event) => {
+      const id = (e as CustomEvent<string>).detail
+      if (typeof id !== 'string' || !id) return
+      setSubview('lock')
+      setFocus((f) => ({ id, seq: (f?.seq ?? 0) + 1 }))
+    }
+    window.addEventListener(PROTOCOL_FOCUS_EVENT, onFocus)
+    return () => window.removeEventListener(PROTOCOL_FOCUS_EVENT, onFocus)
+  }, [])
 
   return (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column', position: 'relative', color: theme.textPrimary, fontFamily: theme.fontBody }}>
@@ -65,8 +74,8 @@ export default function ProtocolView(props: ProtocolViewProps) {
           value={subview}
           onChange={change}
           options={[
-            { value: 'lock', label: '协议', led: ti.led, tip: '每份协议一份白名单：开局后只放行名单里的应用和网站' },
-            { value: 'focus', label: '专注锁', led: ti.led, tip: '屏蔽组：按时长屏蔽一批网站和应用（不开局也能用）' },
+            { value: 'lock', label: '协议', led: ti.led, tip: '你立的每一份协议：从哪几句话来、立了哪几条' },
+            { value: 'apps', label: '应用', led: ti.led, tip: '每天各应用用了多久，给应用挂活动标签（应用分类）' },
             { value: 'checklist', label: '清单', led: ti.led, tip: '任务清单：多层清单 + 无限子任务，和昼夜表的计划是同一份' },
             { value: 'motives', label: '动机云', led: ti.sys, tip: '动机长出行动方向的蓝图' },
           ]}
@@ -85,10 +94,8 @@ export default function ProtocolView(props: ProtocolViewProps) {
         <div className="ti-groove-h" style={{ position: 'absolute', left: 0, right: 0, bottom: 0 }} />
       </div>
       <div style={{ flex: 1, minHeight: 0, position: 'relative' }}>
-        {subview === 'lock' && <LockView />}
-        <div style={{ position: 'absolute', inset: 0, display: subview === 'focus' ? 'flex' : 'none' }}>
-          <FocusPanel selectedDate={props.selectedDate} perceptionSpans={props.perceptionSpans} />
-        </div>
+        {subview === 'lock' && <LockView palette={props.palette} focus={focus} />}
+        {subview === 'apps' && <AppUsageView palette={props.palette} />}
         {subview === 'checklist' && (
           <ChecklistView palette={props.palette} onPaletteChange={props.onPaletteChange} onPlanNodesChange={props.onPlanNodesChange} />
         )}

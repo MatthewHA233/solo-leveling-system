@@ -7,7 +7,8 @@
 //   · 模型下拉换成现成的 QuickModelSheet；chip 上直接带额度小环
 //   · 右 Alt 提示换成「按住说话」：没有文字时发送键变麦克风（沿用 ChatScreen 的交互），是否提供由调用方决定
 //   · 图片走系统选择器；桌面端是选图按钮和粘贴
-//   · 处理中也能发送：再发送就打断上一轮（chat-send）。桌面端处理中发不出去，只能按右 Alt 打断
+//   · 处理中也能发送：这句先排队，不打断（chat-send createQueueFlow），两端一样
+//   · 处理中多一个停止键（桌面端还能按 Esc）
 // 麦克风处理中也能按，按下就打断回复（对应桌面端右 Alt）
 // ══════════════════════════════════════════════
 
@@ -17,7 +18,7 @@ import Svg, { Circle } from 'react-native-svg'
 import { alpha, theme } from '../../theme'
 import type { ChatImageAttachment } from '../../types'
 import QuickModelSheet, { quotaRingColor } from '../QuickModelSheet'
-import { IconMessage, IconRadio } from './icons'
+import { IconMessage, IconRadio, IconStop } from './icons'
 import { PendingImagesBar } from './ImageAttachments'
 import { showTip } from './tip'
 import { useFairyModelPicker } from './useFairyModelPicker'
@@ -61,6 +62,8 @@ function MicIcon({ color }: { color: string }) {
 export interface FairyInputDockProps {
   readonly isProcessing: boolean
   readonly onSend: (text: string) => void
+  /** 提供了，处理中就显示停止键 */
+  readonly onStop?: () => void
   readonly aiMode: 'regular' | 'omni'
   readonly onToggleAiMode?: () => void
   readonly onOpenModelCenter?: () => void
@@ -82,6 +85,7 @@ export interface FairyInputDockProps {
 export default function FairyInputDock({
   isProcessing,
   onSend,
+  onStop,
   aiMode,
   onToggleAiMode,
   onOpenModelCenter,
@@ -198,6 +202,16 @@ export default function FairyInputDock({
           autoFocus={autoFocus}
           textAlignVertical="center"
         />
+        {isProcessing && onStop && (
+          <Pressable
+            style={styles.roundKey}
+            accessibilityRole="button"
+            accessibilityLabel="停止回复"
+            onPress={onStop}
+          >
+            <IconStop size={12} color={theme.danger} />
+          </Pressable>
+        )}
         {showMic ? (
           <Pressable
             style={[styles.roundKey, recording && styles.micOn]}

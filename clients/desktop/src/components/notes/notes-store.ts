@@ -50,6 +50,13 @@ export function openNotePage(id: string, blockId?: string): void {
   window.dispatchEvent(new CustomEvent(NOTES_OPEN_EVENT, { detail: { id, blockId } }))
 }
 
+/** 笔记外面的代码（比如 Fairy）新建了页面：页面树收到后重拉 */
+export const NOTES_PAGES_CHANGED_EVENT = 'solevup:notes-pages-changed'
+
+export function announcePagesChanged(): void {
+  window.dispatchEvent(new CustomEvent(NOTES_PAGES_CHANGED_EVENT))
+}
+
 /** 语境页里点了某句转录前面的时间：页面收到后让播放器跳过去 */
 export const NOTES_TRANSCRIPT_SEEK_EVENT = 'solevup:notes-transcript-seek'
 

@@ -7,7 +7,7 @@ import {
   type NotePageKind, type NotePageMeta,
 } from '../../lib/notes-api'
 import { applyMove, indexPages, subtreeIds, type PageIndex } from './note-model'
-import { publishNotePages } from './notes-store'
+import { NOTES_PAGES_CHANGED_EVENT, publishNotePages } from './notes-store'
 
 type LocalPatch = Partial<Pick<NotePageMeta, 'title' | 'icon' | 'favorite' | 'updatedAt' | 'kind'>>
 
@@ -57,6 +57,13 @@ export function useNoteTree(): NoteTree {
   }, [])
 
   useEffect(() => { void reload() }, [reload])
+
+  // 笔记外面新建了页面（Fairy 记下一句锚点句时顺手建的锚点）：重拉
+  useEffect(() => {
+    const onChanged = () => { void reload() }
+    window.addEventListener(NOTES_PAGES_CHANGED_EVENT, onChanged)
+    return () => window.removeEventListener(NOTES_PAGES_CHANGED_EVENT, onChanged)
+  }, [reload])
 
   // 写操作的统一收尾：失败记错误并整表重拉（本地乐观状态可能已经不对）
   const commit = useCallback(async (work: () => Promise<void>) => {

@@ -28,14 +28,14 @@ const isEmptySentence = (b: unknown) => (
   && inlineToPlainText((b as { content?: unknown }).content).trim() === ''
 )
 
-/** 写一句。sentenceId 传 '' = 新建；返回这一句的块 id */
-export async function writeAnchorSentence(anchorId: string, sentenceId: string, text: string): Promise<string> {
+/** 写一句。sentenceId 传 '' = 新建；返回这一句的块 id。category 只在新建时用（motive / view / practice，不标是 ''） */
+export async function writeAnchorSentence(anchorId: string, sentenceId: string, text: string, category = ''): Promise<string> {
   const page = await fetchNotePage(anchorId)
   const id = sentenceId || crypto.randomUUID()
   const replaced = sentenceId ? replaceBlockText(page.content, sentenceId, text) : null
   // 没挂过句子、或者原来那句在锚点页里被删了：在锚点页末尾加一句（自带的空句不留）
   const content = replaced ?? [...page.content.filter((b) => !isEmptySentence(b)), {
-    id, type: 'anchorSentence', props: { category: '' }, content: [{ type: 'text', text, styles: {} }], children: [],
+    id, type: 'anchorSentence', props: { category }, content: [{ type: 'text', text, styles: {} }], children: [],
   }]
   await updateNotePage(anchorId, { content, contentText: blocksToText(content) })
   return id

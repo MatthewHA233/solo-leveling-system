@@ -4,7 +4,12 @@
 //   POST   /api/protocols                           新建
 //   PATCH  /api/protocols/{id}                      改名 / 用意 / 白名单 / 强度 / 每日目标
 //   DELETE /api/protocols/{id}                      删除（藏起来，历史局还在）
+//   GET    /api/protocols/{id}/charter              章程：来路（关联的锚点句）/ 条文 / 期限 / 循环 / 磨合期到哪
+//   PUT    /api/protocols/{id}/charter              整份换掉 { charter, via?, reason? }（磨合期过了要 via = fairy 加理由）
+//   GET    /api/protocols/{id}/charter/versions     各版章程，最近的在前
 //   POST   /api/protocols/{id}/start                开局 { minutes? }
+//   GET/POST /api/watch-presets、PATCH/DELETE /api/watch-presets/{id}、POST …/{id}/clone   全局的预设（见 watch_rules.rs）
+//   GET/POST /api/watch-rules、  PATCH/DELETE /api/watch-rules/{id}、  POST …/{id}/clone   全局的监督规则
 //   GET    /api/protocol-session                    进行中的一局（没有 = null）
 //   POST   /api/protocol-session/stop               申请结束 / 冷却到了就结束
 //   POST   /api/protocol-session/stop/cancel        撤回结束申请
@@ -31,11 +36,15 @@ use serde::Deserialize;
 use crate::api::{ApiResponse, ApiState};
 use crate::jev::{self, ChoiceOutcome, JevConfigView, UpdateJevConfigRequest};
 use crate::protocol::{
-    AppUsage, CreateProtocolRequest, IslandLockSyncRequest, IslandLockSyncResult, Protocol, ProtocolIntercept, ProtocolJudgment,
+    AppTagLink, AppUsage, CreateProtocolRequest, SetAppTagsRequest, IslandLockSyncRequest, IslandLockSyncResult, Protocol, ProtocolIntercept, ProtocolJudgment,
     ProtocolSession, StartSessionRequest, UpdateProtocolRequest,
 };
+use crate::protocol_charter::{CharterVersion, CharterView, SaveCharterRequest};
 use crate::protocol_genesis::Genesis;
 use crate::protocol_watch::{apply_session, notify_changed};
+use crate::watch_rules::{
+    CreatePresetRequest, CreateRuleRequest, UpdatePresetRequest, UpdateRuleRequest, WatchPreset, WatchRule,
+};
 
 const DEFAULT_USAGE_DAYS: i64 = 7;
 
@@ -43,7 +52,15 @@ pub fn routes() -> Router<ApiState> {
     Router::new()
         .route("/api/protocols", get(list).post(create))
         .route("/api/protocols/{id}", patch(update).delete(remove))
+        .route("/api/protocols/{id}/charter", get(charter_get).put(charter_save))
+        .route("/api/protocols/{id}/charter/versions", get(charter_versions))
         .route("/api/protocols/{id}/start", post(start))
+        .route("/api/watch-presets", get(presets_list).post(preset_create))
+        .route("/api/watch-presets/{id}", patch(preset_update).delete(preset_delete))
+        .route("/api/watch-presets/{id}/clone", post(preset_clone))
+        .route("/api/watch-rules", get(rules_list).post(rule_create))
+        .route("/api/watch-rules/{id}", patch(rule_update).delete(rule_delete))
+        .route("/api/watch-rules/{id}/clone", post(rule_clone))
         .route("/api/protocol-session", get(current))
         .route("/api/protocol-session/stop", post(stop))
         .route("/api/protocol-session/stop/cancel", post(cancel_stop))
@@ -51,6 +68,7 @@ pub fn routes() -> Router<ApiState> {
         .route("/api/protocol-sessions/{id}/intercepts", get(intercepts))
         .route("/api/protocol-sessions/{id}/judgments", get(judgments))
         .route("/api/protocol-app-usage", get(app_usage))
+        .route("/api/app-tags", get(app_tags).put(app_tags_set))
         .route("/api/island-lock/sync", post(island_lock_sync))
         .route("/api/protocol-genesis", get(genesis_latest).put(genesis_save))
         .route("/api/jev/config", get(jev_config).put(jev_config_update))
@@ -88,6 +106,70 @@ async fn update(
 
 async fn remove(State(state): State<ApiState>, Path(id): Path<String>) -> Json<ApiResponse<()>> {
     reply(state.db.protocols_delete(&id).await)
+}
+
+async fn charter_get(State(state): State<ApiState>, Path(id): Path<String>) -> Json<ApiResponse<CharterView>> {
+    reply(state.db.charter_get(&id).await)
+}
+
+async fn charter_save(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+    Json(req): Json<SaveCharterRequest>,
+) -> Json<ApiResponse<CharterView>> {
+    reply(state.db.charter_save(&id, req).await)
+}
+
+async fn charter_versions(State(state): State<ApiState>, Path(id): Path<String>) -> Json<ApiResponse<Vec<CharterVersion>>> {
+    reply(state.db.charter_versions(&id).await)
+}
+
+async fn presets_list(State(state): State<ApiState>) -> Json<ApiResponse<Vec<WatchPreset>>> {
+    reply(state.db.watch_presets_list().await)
+}
+
+async fn preset_create(State(state): State<ApiState>, Json(req): Json<CreatePresetRequest>) -> Json<ApiResponse<WatchPreset>> {
+    reply(state.db.watch_preset_create(req).await)
+}
+
+async fn preset_update(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+    Json(req): Json<UpdatePresetRequest>,
+) -> Json<ApiResponse<WatchPreset>> {
+    reply(state.db.watch_preset_update(&id, req).await)
+}
+
+async fn preset_clone(State(state): State<ApiState>, Path(id): Path<String>) -> Json<ApiResponse<WatchPreset>> {
+    reply(state.db.watch_preset_clone(&id).await)
+}
+
+async fn preset_delete(State(state): State<ApiState>, Path(id): Path<String>) -> Json<ApiResponse<()>> {
+    reply(state.db.watch_preset_delete(&id).await)
+}
+
+async fn rules_list(State(state): State<ApiState>) -> Json<ApiResponse<Vec<WatchRule>>> {
+    reply(state.db.watch_rules_list().await)
+}
+
+async fn rule_create(State(state): State<ApiState>, Json(req): Json<CreateRuleRequest>) -> Json<ApiResponse<WatchRule>> {
+    reply(state.db.watch_rule_create(req).await)
+}
+
+async fn rule_update(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateRuleRequest>,
+) -> Json<ApiResponse<WatchRule>> {
+    reply(state.db.watch_rule_update(&id, req).await)
+}
+
+async fn rule_clone(State(state): State<ApiState>, Path(id): Path<String>) -> Json<ApiResponse<WatchRule>> {
+    reply(state.db.watch_rule_clone(&id).await)
+}
+
+async fn rule_delete(State(state): State<ApiState>, Path(id): Path<String>) -> Json<ApiResponse<()>> {
+    reply(state.db.watch_rule_delete(&id).await)
 }
 
 async fn start(
@@ -149,6 +231,16 @@ struct UsageQuery {
 
 async fn app_usage(State(state): State<ApiState>, Query(q): Query<UsageQuery>) -> Json<ApiResponse<Vec<AppUsage>>> {
     reply(state.db.protocol_app_usage(q.days.unwrap_or(DEFAULT_USAGE_DAYS)).await)
+}
+
+/// GET /api/app-tags — 每个应用挂了哪些活动标签
+async fn app_tags(State(state): State<ApiState>) -> Json<ApiResponse<Vec<AppTagLink>>> {
+    reply(state.db.list_app_tags().await)
+}
+
+/// PUT /api/app-tags — 把一个应用的标签整份换掉
+async fn app_tags_set(State(state): State<ApiState>, Json(body): Json<SetAppTagsRequest>) -> Json<ApiResponse<AppTagLink>> {
+    reply(state.db.set_app_tags(body).await)
 }
 
 async fn island_lock_sync(

@@ -5,7 +5,7 @@
 //   批注点右上角回到原处；单独写的没有自己的页面，就在这里看、改、标锚点（滚到眼前才装上编辑器）。
 // ══════════════════════════════════════════════
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import NotePageView from './NotePageView'
 import type { NoteTree } from './use-note-tree'
 import { ArrowUpRight, FileText, Link2, PenLine, RefreshCw } from 'lucide-react'
@@ -16,6 +16,7 @@ import {
 } from '../../lib/notes-api'
 import MoveToPicker from './MoveToPicker'
 import { formatNoteTime, pageTitle } from './note-model'
+import { asSentenceCategory, SENTENCE_CATEGORY_COLOR, SENTENCE_CATEGORY_LABEL } from './note-visuals'
 import { announceIndexChanged, NOTES_INDEX_CHANGED_EVENT, openNotePage } from './notes-store'
 
 const PAGE_SIZE = 60
@@ -197,6 +198,22 @@ const CardView = memo(function CardView({ card, tree, summarizing, busy, onRewri
         ) : card.origin === 'page' ? <EmbeddedCard card={card} tree={tree} /> : (
           <div className="nt-card-text">
             {card.text.length > CARD_TEXT_MAX ? `${card.text.slice(0, CARD_TEXT_MAX)}…` : card.text}
+          </div>
+        )}
+        {card.sentences.length > 0 && (
+          <div className="nt-card-sents">
+            {card.sentences.map((s) => {
+              const cat = asSentenceCategory(s.category)
+              return (
+                <button key={s.id} type="button" className="nt-sent-chip" data-loose={s.anchorId ? undefined : '1'}
+                  style={{ '--sent-color': SENTENCE_CATEGORY_COLOR[cat] } as CSSProperties}
+                  data-tip={s.anchorId ? `在锚点「${s.anchorTitle || '未命名'}」底下，点一下过去` : '还游离着，没归到哪个锚点底下'}
+                  onClick={s.anchorId ? () => openNotePage(s.anchorId ?? '', s.id) : undefined}>
+                  <span className="nt-sent-cat">{SENTENCE_CATEGORY_LABEL[cat]}</span>
+                  <span className="nt-sent-text">{s.text}</span>
+                </button>
+              )
+            })}
           </div>
         )}
         <footer className="nt-card-foot">

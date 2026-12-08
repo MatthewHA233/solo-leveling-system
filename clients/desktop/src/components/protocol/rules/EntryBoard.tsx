@@ -1,0 +1,151 @@
+// 监督规则 ·「管哪些」：一套名单里的条目（应用分类 / 应用 / 网站），直接摆在规则里改。
+//   条目是一块块小牌：点一块，下面展开它的限制；最后一块「＋」打开挑选面板。
+//   挑选面板：从活动标签（分类）和最近用过的应用里勾，不用打字；要加没出现过的应用或网站，在搜索框里写出来再点那一行。
+//   一样限制都不定：黑名单里就是禁止，白名单里就是随便用。
+
+import { useEffect, useMemo, useState } from 'react'
+import { Check, Plus, X } from 'lucide-react'
+import type { ActivityPalette } from '../../../types'
+import { fetchAppUsage, type AppUsage } from '../../../lib/protocol-api'
+import {
+  hasLimits, limitsText, NO_LIMITS, type EntryKind, type EntryLimits, type PresetEntry, type PresetMode,
+} from '../../../lib/watch-rules-api'
+import LimitsForm from './LimitsForm'
+
+const USAGE_DAYS = 7
+const APPS_SHOWN = 30
+const SECONDS_PER_MINUTE = 60
+const MINUTES_PER_HOUR = 60
+
+const entryKey = (kind: EntryKind, target: string) => `${kind}:${target.toLowerCase()}`
+const keyOf = (e: PresetEntry) => entryKey(e.kind, e.target)
+
+function usageText(seconds: number): string {
+  const minutes = Math.round(seconds / SECONDS_PER_MINUTE)
+  if (minutes < MINUTES_PER_HOUR) return `${minutes} 分`
+  return `${Math.floor(minutes / MINUTES_PER_HOUR)} 时 ${minutes % MINUTES_PER_HOUR} 分`
+}
+
+/** 看起来像域名（有点、没有空格、不以 .exe 结尾） */
+function looksLikeSite(text: string): boolean {
+  return /^[^\s/]+\.[^\s]+$/.test(text) && !/\.exe$/i.test(text)
+}
+
+const KIND_MARK: Readonly<Record<EntryKind, string>> = { tag: '类', app: '应', site: '网' }
+
+interface Candidate {
+  readonly kind: EntryKind
+  readonly target: string
+  readonly label: string
+  readonly note: string
+}
+
+export default function EntryBoard({ entries, mode, palette, onChange }: {
+  entries: readonly PresetEntry[]
+  mode: PresetMode
+  palette: ActivityPalette
+  onChange: (next: readonly PresetEntry[]) => void
+}) {
+  const [openKey, setOpenKey] = useState<string | null>(null)
+  const [picking, setPicking] = useState(false)
+  const [query, setQuery] = useState('')
+  const [usage, setUsage] = useState<readonly AppUsage[]>([])
+
+  // 打开挑选面板时才去拿最近用过的应用；拿不到就只有分类可勾
+  useEffect(() => {
+    if (!picking) return
+    let alive = true
+    fetchAppUsage(USAGE_DAYS).then((list) => { if (alive) setUsage(list) }).catch(() => { /* 只列分类 */ })
+    return () => { alive = false }
+  }, [picking])
+
+  const taken = useMemo(() => new Set(entries.map(keyOf)), [entries])
+  const tagName = (id: string) => palette.tags.find((t) => String(t.id) === id)?.fullPath ?? `标签 ${id}（已经没有了）`
+  const label = (e: PresetEntry) => (e.kind === 'tag' ? tagName(e.target) : e.target)
+
+  const toggle = (kind: EntryKind, target: string) => {
+    const key = entryKey(kind, target)
+    onChange(taken.has(key) ? entries.filter((e) => keyOf(e) !== key) : [...entries, { kind, target, limits: NO_LIMITS }])
+  }
+  const setLimits = (e: PresetEntry, limits: EntryLimits) =>
+    onChange(entries.map((x) => (keyOf(x) === keyOf(e) ? { ...x, limits } : x)))
+
+  const q = query.trim().toLowerCase()
+  const candidates: Candidate[] = [
+    ...palette.tags.map((t) => ({ kind: 'tag' as const, target: String(t.id), label: t.fullPath, note: '分类' })),
+    ...usage.slice(0, APPS_SHOWN).map((u) => ({ kind: 'app' as const, target: u.app, label: u.app, note: `近 ${USAGE_DAYS} 天 ${usageText(u.seconds)}` })),
+  ].filter((c) => !q || c.label.toLowerCase().includes(q))
+  // 搜的东西列表里没有：让主人把它当应用或网站加进来
+  const typed = query.trim()
+  const typedKind: EntryKind = looksLikeSite(typed) ? 'site' : 'app'
+  const canAddTyped = typed !== '' && !candidates.some((c) => c.label.toLowerCase() === q) && !taken.has(entryKey(typedKind, typed))
+
+  const opened = entries.find((e) => keyOf(e) === openKey) ?? null
+
+  return (
+    <div>
+      <div className="wr-tiles">
+        {entries.map((e) => {
+          const key = keyOf(e)
+          return (
+            <div key={key} className="wr-tile" data-open={openKey === key ? '1' : undefined}>
+              <button type="button" className="wr-tile-main" onClick={() => setOpenKey(openKey === key ? null : key)} aria-expanded={openKey === key}>
+                <span className="wr-mark" data-kind={e.kind}>{KIND_MARK[e.kind]}</span>
+                <span className="wr-tile-body">
+                  <span className="wr-tile-name">{label(e)}</span>
+                  <span className="wr-tile-limit" data-set={hasLimits(e.limits) ? '1' : undefined}>{limitsText(e.limits, mode)}</span>
+                </span>
+              </button>
+              <button type="button" className="pl-chip-btn" aria-label={`去掉 ${label(e)}`} onClick={() => toggle(e.kind, e.target)}><X size={11} /></button>
+            </div>
+          )
+        })}
+        <button type="button" className="wr-tile wr-tile-add" aria-pressed={picking} onClick={() => setPicking((v) => !v)}>
+          <Plus size={13} /> {entries.length === 0 ? '挑要管的应用、网站、分类' : '再挑几个'}
+        </button>
+      </div>
+
+      {opened && (
+        <div className="wr-under">
+          <div className="wr-under-title">{label(opened)} 的限制<span className="pl-hint">　都不填 = {mode === 'block' ? '禁止使用' : '不限制'}</span></div>
+          <LimitsForm key={keyOf(opened)} limits={opened.limits} onChange={(limits) => setLimits(opened, limits)} />
+        </div>
+      )}
+
+      {picking && (
+        <div className="wr-under">
+          <input
+            className="pl-input"
+            autoFocus
+            value={query}
+            placeholder="搜分类和应用；没出现过的应用或网站，写出来再点下面那一行"
+            aria-label="搜分类和应用"
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Escape') setPicking(false) }}
+          />
+          <div className="wr-picks">
+            {canAddTyped && (
+              <button type="button" className="wr-pick" onClick={() => { toggle(typedKind, typed); setQuery('') }}>
+                <span className="wr-check" />
+                <span className="wr-mark" data-kind={typedKind}>{KIND_MARK[typedKind]}</span>
+                <span className="wr-pick-name">把「{typed}」当{typedKind === 'site' ? '网站' : '应用'}加进来</span>
+              </button>
+            )}
+            {candidates.map((c) => {
+              const on = taken.has(entryKey(c.kind, c.target))
+              return (
+                <button key={entryKey(c.kind, c.target)} type="button" className="wr-pick" aria-pressed={on} onClick={() => toggle(c.kind, c.target)}>
+                  <span className="wr-check" data-on={on ? '1' : undefined}>{on && <Check size={11} strokeWidth={3} />}</span>
+                  <span className="wr-mark" data-kind={c.kind}>{KIND_MARK[c.kind]}</span>
+                  <span className="wr-pick-name">{c.label}</span>
+                  <span className="wr-pick-note">{c.note}</span>
+                </button>
+              )
+            })}
+            {candidates.length === 0 && !canAddTyped && <div className="pl-hint" style={{ padding: 8 }}>没有找到</div>}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

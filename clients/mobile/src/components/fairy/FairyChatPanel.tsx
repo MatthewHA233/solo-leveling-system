@@ -24,6 +24,8 @@ export interface FairyChatPanelProps {
   readonly messages: readonly FairyMessage[]
   readonly isProcessing: boolean
   readonly onSend: (text: string) => void
+  /** 停掉正在进行的回复和朗读（输入坞的停止键） */
+  readonly onStop?: () => void
   /** 呼号来自 AI 人设配置（名称 / 称呼用户为），不硬编码 */
   readonly agentName?: string
   readonly userCallsign?: string
@@ -72,6 +74,7 @@ export default function FairyChatPanel({
   messages,
   isProcessing,
   onSend,
+  onStop,
   agentName = 'Fairy',
   userCallsign = '主人',
   gazeTarget = null,
@@ -157,6 +160,7 @@ export default function FairyChatPanel({
       <FairyInputDock
         isProcessing={isProcessing}
         onSend={onSend}
+        onStop={onStop}
         aiMode={aiMode}
         onToggleAiMode={onToggleAiMode}
         onOpenModelCenter={onOpenModelCenter}

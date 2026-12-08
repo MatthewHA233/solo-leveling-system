@@ -25,6 +25,7 @@ import { createPromptFlow } from './chat-prompt'
 import { createQueueFlow, createSendFlow } from './chat-send'
 import { createSessionFlow } from './chat-sessions'
 import { createVoiceFlow } from './chat-voice'
+import { dropQueuedPrompts } from './message-queue'
 
 class ChatControllerImpl {
   private readonly core = new ChatCore()
@@ -115,6 +116,15 @@ class ChatControllerImpl {
   // ── 发送（发送中再发送、按住说话、切会话都会打断正在进行的回复）──
 
   sendText = (text: string, images?: readonly PickedImage[]): Promise<void> => this.queueFlow.submitTyped(text, images)
+
+  /** 停止键：停掉正在进行的回复和朗读。主人排着队的话也不再接着答（已经显示、存好，去掉「排队中」）。对齐 desktop App.tsx stopReply */
+  stopReply = (): void => {
+    this.core.replyControl?.interrupt()
+    this.core.replyControl = null
+    dropQueuedPrompts()
+    this.core.setMessages((prev) => (prev.some((m) => m.queued) ? prev.map((m) => (m.queued ? { ...m, queued: false } : m)) : prev))
+    if (this.core.fairyState !== 'idle') this.core.emitFairy('idle')
+  }
 
   setVoiceImageSource = (source: () => readonly PickedImage[]): void => {
     this.core.takeVoiceImages = source

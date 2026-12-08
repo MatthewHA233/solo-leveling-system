@@ -5,8 +5,9 @@
 //   拦截由后端执行（protocol_watch.rs + Chrome 扩展），这里只管编辑、开局、结束、看今天
 // ══════════════════════════════════════════════
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { X } from 'lucide-react'
+import type { ActivityPalette } from '../../../types'
 import JevSettings from './JevSettings'
 import GenesisView from '../genesis/GenesisView'
 import AwakenFilm from '../AwakenFilm'
@@ -18,7 +19,13 @@ import SessionPanel from './SessionPanel'
 import { useProtocolLock } from './use-protocol-lock'
 import './lock.css'
 
-export default function LockView() {
+export interface LockViewProps {
+  readonly palette: ActivityPalette
+  /** Fairy 刚立了或改了的那份协议：选中它（seq 每次加一，同一份连着改也会再选一次） */
+  readonly focus?: { readonly id: string; readonly seq: number } | null
+}
+
+export default function LockView({ palette, focus = null }: LockViewProps) {
   const data = useProtocolLock()
   const { protocols, session } = data
   const [pickedId, setPickedId] = useState<string | null>(null)
@@ -43,9 +50,21 @@ export default function LockView() {
     setPickedTool(null)
   }
 
+  useEffect(() => {
+    if (!focus) return
+    setPickedId(focus.id)
+    setEditLive(true)
+    setPickedTool(null)
+  }, [focus])
+
+  /** 刚在左栏新建的那份：一进来就在制定 */
+  const [createdId, setCreatedId] = useState<string | null>(null)
   const create = async (name: string) => {
     const p = await data.create(name)
-    if (p) select(p.id)
+    if (p) {
+      select(p.id)
+      setCreatedId(p.id)
+    }
   }
 
   const remove = async (id: string) => {
@@ -92,10 +111,10 @@ export default function LockView() {
           <ProtocolEditor
             key={selected.id}
             protocol={selected}
-            session={session}
+            palette={palette}
+            startInEdit={selected.id === createdId}
             onUpdate={data.update}
             onRemove={remove}
-            onStart={data.start}
           />
         ) : (
           <div className="pl-empty">{data.loading ? '读取中…' : '左边新建一份协议'}</div>

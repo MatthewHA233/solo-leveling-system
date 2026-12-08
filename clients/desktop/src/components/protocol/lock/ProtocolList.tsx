@@ -3,7 +3,6 @@
 import { useState } from 'react'
 import { Compass, Plus, ScanEye } from 'lucide-react'
 import type { LockProtocol, LockSession } from '../../../lib/protocol-api'
-import { STRENGTH_META } from './lock-model'
 
 /** 右边可以换成的工具面板（null = 协议本身） */
 export type ToolPanel = 'genesis' | 'jev'
@@ -45,13 +44,12 @@ export default function ProtocolList({ protocols, session, selectedId, onSelect,
             >
               <span className={live ? 'ti-dot ti-dot-led' : 'ti-dot ti-dot-off'} aria-hidden />
               <span className="pl-row-name">{p.name}</span>
-              <span className="pl-badge">{STRENGTH_META[p.strength].label}</span>
             </button>
           )
         })}
         {protocols.length === 0 && (
           <div className="pl-hint" style={{ padding: '4px 10px', lineHeight: 1.6 }}>
-            一份协议 = 一份白名单。比如「Solevup 开发」：只放行终端、编辑器和查资料的网站
+            一份协议是一件事：从你的哪几句话来、立了哪几条。左下角起个名字新建，或者直接跟 Fairy 说
           </div>
         )}
       </div>
