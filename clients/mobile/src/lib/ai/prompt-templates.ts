@@ -371,6 +371,8 @@ export interface DynamicContextParams {
   // D9 — 今天生效的协议和条文；protocolNudge = 这一轮顺口提一下的那条（随机挑的，多数轮没有）
   protocols?: ProtocolBriefRecord[]
   protocolNudge?: string | null
+  // D10 — 今天的安排换过方案（A → B → C）时，现在是哪一版、为什么换；没换过不传
+  dayPlan?: string
 }
 
 export function buildDynamicContext(params: DynamicContextParams = {}): string {
@@ -500,6 +502,11 @@ export function buildDynamicContext(params: DynamicContextParams = {}): string {
       ? `\n这一轮顺口提一下这条：「${params.protocolNudge}」。它和此刻的时间、主人正在说的事搭得上就自然带一句，搭不上就不提。`
       : ''
     sections.push(`# 今天生效的协议\n${guide}\n\n${blocks.join('\n\n')}${nudge}`)
+  }
+
+  // D10 — 今天的安排走到哪一版
+  if (params.dayPlan) {
+    sections.push(`# 今天的安排\n浮岛和日程照规则排出来的是 A 方案；哪一条到点没做上，电脑会自动把它往后安排（B），还没做上就只留保底的（C）。现在是${params.dayPlan}\n各条现在排在几点用 GetDayPlan 看。主人问今天还剩什么、怎么排的，按现在这一版说；换了方案不是失败，别责备，照实说换了什么就行。`)
   }
 
   // D7 — 主人对标签的说法（只带最近用过的一部分）

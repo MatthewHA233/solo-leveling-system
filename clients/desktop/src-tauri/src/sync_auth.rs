@@ -46,7 +46,7 @@ const PUBLIC_PATHS: &[&str] = &["/api/sync/hello", "/api/sync/pair"];
 
 /// 只给本机页面：已配对的设备也不需要替别人生成配对码
 /// 只许这台电脑自己调：配对码；锁屏上打开应用、回 Solevup（会在这台电脑上启动程序、拿窗口）
-const LOCAL_ONLY_PATHS: &[&str] = &["/api/sync/pair-code", "/api/lock-screen/open-app", "/api/lock-screen/main"];
+const LOCAL_ONLY_PATHS: &[&str] = &["/api/sync/pair-code", "/api/lock-screen/open-app", "/api/lock-screen/main", "/api/day-plan/notice"];
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Access {

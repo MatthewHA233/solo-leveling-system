@@ -140,6 +140,9 @@ import PlanSidePanel from './components/daynight/PlanSidePanel'
 import IslandPanel from './components/daynight/IslandPanel'
 import { useIslands } from './lib/islands/use-islands'
 import { useIslandLock } from './lib/islands/use-island-lock'
+import { useDayPlanAuto } from './lib/islands/use-day-plan-auto'
+import { fetchDayPlan } from './lib/islands/day-plan-api'
+import { describeDayPlan } from './lib/islands/day-plan'
 import { DAYNIGHT_CHANGED_EVENT } from './lib/islands/island-api'
 import ActivityToast from './components/ActivityToast'
 import type { FairyState } from './components/FairyHUD'
@@ -1129,9 +1132,11 @@ export default function App() {
   }, [])
 
   // 浮岛与日程：规则 + 当天记录 + 近几天记录 → 当天落点
-  const { islands, placements: islandPlacements, error: islandsError, reload: reloadIslands } = useIslands(selectedDate, activityBlocks, activityPalette)
+  const { islands, placements: islandPlacements, plan: dayPlan, error: islandsError, reload: reloadIslands } = useIslands(selectedDate, activityBlocks, activityPalette)
   // 带锁的那几条：到了时间自动锁上名单里的应用和网站（规则、勾选、记录一变就重新对一次）
   useIslandLock(activityPalette, islandPlacements)
+  // 今天哪一条到点没做上：自动出下一版方案（A → B → C）
+  useDayPlanAuto(activityPalette, islandPlacements)
 
   // 昼夜表的数据被别处改了（Fairy 的工具可能跑在另一个窗口）：重新取一遍。
   // 撤销栈是按旧数据拍的快照，按它撤回会盖掉新写进来的，所以一并清掉（同 AUDIT-001）
@@ -2559,7 +2564,7 @@ export default function App() {
     const wantBili = !intent || intent.bili
     const wantGoals = !intent || intent.goals
 
-    const [goalsRes, perceptionSpans, activityBlocksRes, activityPaletteRes, biliSpans, lockRes, briefingRes] = await Promise.allSettled([
+    const [goalsRes, perceptionSpans, activityBlocksRes, activityPaletteRes, biliSpans, lockRes, briefingRes, dayPlanRes] = await Promise.allSettled([
       fetchGoals('active'),
       fetchPerceptionSpans(today),
       fetchActivityBlocks(today),
@@ -2567,6 +2572,7 @@ export default function App() {
       fetchBiliSpans(today),
       fetchCurrentSession(),
       fetchProtocolBriefing(today),
+      fetchDayPlan(today),
     ] as const)
     // 今天生效的协议；读不到就不带这一段
     const briefing = briefingRes.status === 'fulfilled' ? briefingRes.value : null
@@ -2624,6 +2630,10 @@ export default function App() {
       // 协议也不裁剪：条文是主人给自己立的规矩，哪一轮都可能用上
       protocols: briefing?.protocols,
       protocolNudge: briefing?.nudge,
+      // 今天换过方案（或关了自动）才带
+      dayPlan: dayPlanRes.status === 'fulfilled' && (dayPlanRes.value.versions.length > 0 || dayPlanRes.value.autoOff)
+        ? describeDayPlan(dayPlanRes.value)
+        : undefined,
     })
     promptPartsRef.current = { staticPrompt, dynamicContext }
     asrVocabularyRef.current = buildAsrVocabulary({
@@ -3983,6 +3993,7 @@ export default function App() {
                           palette={activityPalette}
                           islands={islands}
                           placements={islandPlacements}
+                          plan={dayPlan}
                           loadError={islandsError}
                           onChanged={reloadIslands}
                         />

@@ -388,6 +388,8 @@ const saveIsland: DayNightTool = {
           lock_gray: { type: 'array', items: { type: 'string' }, description: 'lock_apps / lock_sites 里哪几项是灰色地带（不直接拦，交给判断模型）。传了就整份替换' },
           lock_judge_prompt: { type: 'string', description: '给判断模型看的判断标准，一段话；传空字符串 = 清掉（只按名字判）' },
           lock_until_done: { type: 'boolean', description: 'true = 里面的事全勾完才解开；false = 到这一条的结束时刻自动解开' },
+          min_minutes: { type: 'number', description: '当天没做上、要往后挪时，最短压到多少分钟还算数；0 = 不压短' },
+          keep: { type: 'boolean', description: 'true = 保底：当天再怎么退（B、C 方案）也留着；false = 排不下或退到 C 方案时今天放下' },
         },
       },
     },
@@ -417,6 +419,11 @@ const saveIsland: DayNightTool = {
       color: base.color ?? null,
       enabled: typeof args.enabled === 'boolean' ? args.enabled : base.enabled,
       lock: mergeLock(args, base.lock ?? null),
+      fallback: {
+        minDurationMin: args.min_minutes === undefined ? base.fallback?.minDurationMin ?? null : numberArg(args.min_minutes, 'min_minutes') || null,
+        keep: typeof args.keep === 'boolean' ? args.keep : base.fallback?.keep ?? false,
+      },
+      protocolId: base.protocolId ?? null,
     })
 
     const saved = existing ? await updateIsland(existing.id, rule) : await createIsland(rule)

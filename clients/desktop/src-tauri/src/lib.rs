@@ -15,6 +15,7 @@ mod notes_md;
 mod notes_vault;
 mod jev;
 mod islands;
+mod day_plan;
 mod protocol;
 mod protocol_charter;
 mod protocol_genesis;

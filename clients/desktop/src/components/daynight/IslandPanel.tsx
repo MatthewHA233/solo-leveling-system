@@ -1,5 +1,6 @@
 // ══════════════════════════════════════════════
 // 昼夜表右侧栏 · 浮岛与日程：这一天各条的落点、里面的事勾没勾，新建 / 修改 / 删除规则
+//   最上面一条是这一天的方案（A → B → C，见 lib/islands/day-plan.ts）：走到哪一版、每一版为什么换；可以退回 A
 // ══════════════════════════════════════════════
 
 import { useState } from 'react'
@@ -7,8 +8,11 @@ import type { CSSProperties } from 'react'
 import { Check, Circle, Pencil, Plus, Trash2 } from 'lucide-react'
 import type { ActivityPalette } from '../../types'
 import { createIsland, deleteIsland, setIslandCheck, updateIsland } from '../../lib/islands/island-api'
-import { WHOLE_ITEM_ID, describeLock, describePlacementTime, describeRule, islandColor, toDateKey } from '../../lib/islands/island-model'
-import type { Island, IslandKind, IslandPlacement, IslandRule, PlacementStatus } from '../../lib/islands/island-model'
+import { WHOLE_ITEM_ID, describeFallback, describeLock, describePlacementTime, describeRule, islandColor, minuteToHHmm, toDateKey } from '../../lib/islands/island-model'
+import type { Island, IslandKind, IslandRule, PlacementStatus } from '../../lib/islands/island-model'
+import { EMPTY_DAY_PLAN, currentVersion, planLabel } from '../../lib/islands/day-plan'
+import type { DayPlan, PlannedPlacement } from '../../lib/islands/day-plan'
+import { saveDayPlan } from '../../lib/islands/day-plan-api'
 import { useConfirm } from '../../hooks/useConfirm'
 import { tone } from '../../lib/color/harmonize'
 import { theme, ti, tiSurface, tiTitle } from '../../theme'
@@ -19,7 +23,9 @@ interface Props {
   readonly selectedDate: Date
   readonly palette: ActivityPalette
   readonly islands: readonly Island[]
-  readonly placements: readonly IslandPlacement[]
+  readonly placements: readonly PlannedPlacement[]
+  /** 这一天的方案 */
+  readonly plan: DayPlan
   readonly loadError: string | null
   /** 规则或勾选变了：让上层重新取 */
   readonly onChanged: () => void
@@ -42,14 +48,60 @@ function statusColor(status: PlacementStatus): string {
 }
 
 /** 落点下面那行小字：位置是怎么来的 */
-function basisNote(p: IslandPlacement): string | null {
+function basisNote(p: PlannedPlacement, label: string): string | null {
+  if (p.dropped) return `${label} 方案里今天放下了`
+  if (p.movedFrom != null || p.shrunkFrom != null) {
+    const parts = [
+      p.movedFrom != null ? `原定 ${minuteToHHmm(p.movedFrom)}` : '',
+      p.shrunkFrom != null ? `原来 ${p.shrunkFrom} 分钟` : '',
+    ].filter(Boolean)
+    return `${parts.join('，')}；${label} 方案改到这里`
+  }
   if (p.basis === 'estimated') return `按近 ${p.sampleDays} 天估的，记下那件事后会挪到准确位置`
   if (p.basis === 'none' && p.island.rule.kind === 'after') return '今天还没记那件事，近几天也没有，暂时估不出'
   if (p.late) return '那件事拖晚了，已经卡在最晚开始时刻'
   return null
 }
 
-export default function IslandPanel({ selectedDate, palette, islands, placements, loadError, onChanged }: Props) {
+const AUTHOR_TEXT = { auto: '自动', fairy: 'Fairy', user: '自己' } as const
+
+/** 这一天的方案：A › B › C，每一版一行原因；可以退回 A（今天不再自动换）、或恢复自动 */
+function PlanStrip({ plan, busy, onSet }: { readonly plan: DayPlan; readonly busy: boolean; readonly onSet: (next: DayPlan) => void }) {
+  const current = currentVersion(plan)
+  if (!current && !plan.autoOff) return null
+  return (
+    <section style={styles.plan}>
+      <div style={styles.planHead}>
+        <span style={styles.planTitle}>这一天的方案</span>
+        <span style={styles.planTrail}>
+          {['A', ...plan.versions.map((v) => planLabel(v.seq))].map((label, i, all) => (
+            <span key={label} className={i === all.length - 1 ? 'ti-led' : undefined} style={{ ...styles.planStep, opacity: i === all.length - 1 ? 1 : 0.45 }}>
+              {i > 0 ? '› ' : ''}{label}
+            </span>
+          ))}
+        </span>
+        {current ? (
+          <Tooltip content="清掉今天换过的各版，照规则原样排；今天不再自动换">
+            <button type="button" className="ti-key" disabled={busy} onClick={() => onSet({ versions: [], autoOff: true })} style={styles.planKey}>退回 A</button>
+          </Tooltip>
+        ) : (
+          <Tooltip content="哪一条到点没做上，再自动往后安排">
+            <button type="button" className="ti-key" disabled={busy} onClick={() => onSet(EMPTY_DAY_PLAN)} style={styles.planKey}>恢复自动</button>
+          </Tooltip>
+        )}
+      </div>
+      {plan.versions.map((v) => (
+        <div key={v.seq} style={{ ...styles.planLine, color: v === current ? theme.textSecondary : ti.textFaint }}>
+          <span style={styles.planLineHead}>{planLabel(v.seq)} · {minuteToHHmm(v.atMinute)} {AUTHOR_TEXT[v.by]}</span>
+          {v.reason || '没写原因'}
+        </div>
+      ))}
+      {!current && <div style={{ ...styles.planLine, color: ti.textFaint }}>今天不自动换方案，没做上的就停在原处</div>}
+    </section>
+  )
+}
+
+export default function IslandPanel({ selectedDate, palette, islands, placements, plan, loadError, onChanged }: Props) {
   const [editing, setEditing] = useState<Editing | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -81,7 +133,10 @@ export default function IslandPanel({ selectedDate, palette, islands, placements
     if (ok) await run(() => deleteIsland(island.id), '删除失败')
   }
 
-  const toggle = (p: IslandPlacement, itemId: string) => run(
+  const setPlan = (next: DayPlan) => run(async () => { await saveDayPlan(selectedDate, next) }, '改方案失败')
+  const planName = planLabel(plan.versions.length)
+
+  const toggle = (p: PlannedPlacement, itemId: string) => run(
     () => setIslandCheck(selectedDate, p.island.id, itemId, !p.doneItemIds.includes(itemId)),
     '勾选失败',
   )
@@ -126,6 +181,7 @@ export default function IslandPanel({ selectedDate, palette, islands, placements
           {(error ?? loadError) && <div style={styles.error}>{error ?? loadError}</div>}
 
           <div style={styles.scroll}>
+            <PlanStrip plan={plan} busy={busy} onSet={setPlan} />
             {placements.length === 0 && disabled.length === 0 && (
               <div style={styles.empty}>
                 还没有规则。浮岛跟在某件事后面，比如「睡醒后」「吃完饭两小时后」；日程钉在钟点上，比如「23:30 早睡」。
@@ -135,6 +191,7 @@ export default function IslandPanel({ selectedDate, palette, islands, placements
               <PlacementCard
                 key={p.island.id}
                 placement={p}
+                planName={planName}
                 palette={palette}
                 busy={busy}
                 onToggle={(itemId) => toggle(p, itemId)}
@@ -162,7 +219,9 @@ export default function IslandPanel({ selectedDate, palette, islands, placements
 }
 
 interface CardProps {
-  readonly placement: IslandPlacement
+  readonly placement: PlannedPlacement
+  /** 现在这一版叫什么（A / B / C） */
+  readonly planName: string
   readonly palette: ActivityPalette
   readonly busy: boolean
   readonly onToggle: (itemId: string) => void
@@ -170,10 +229,11 @@ interface CardProps {
   readonly onDelete: () => void
 }
 
-function PlacementCard({ placement: p, palette, busy, onToggle, onEdit, onDelete }: CardProps) {
+function PlacementCard({ placement: p, planName, palette, busy, onToggle, onEdit, onDelete }: CardProps) {
   const { rule } = p.island
   const color = tone(islandColor(rule, palette, theme.warningOrange))
-  const note = basisNote(p)
+  const note = basisNote(p, planName)
+  const fallbackText = describeFallback(rule.fallback)
   const faded = p.status === 'done' || p.status === 'missed'
   const rows = rule.items.length > 0 ? rule.items : [{ id: WHOLE_ITEM_ID, title: '做完了' }]
 
@@ -182,7 +242,7 @@ function PlacementCard({ placement: p, palette, busy, onToggle, onEdit, onDelete
       <div style={styles.cardHead}>
         <span style={{ ...styles.swatch, borderColor: color, borderStyle: p.basis === 'estimated' ? 'dashed' : 'solid', background: p.status === 'active' ? color : 'transparent' }} aria-hidden />
         <span style={styles.cardName}>{rule.name}</span>
-        <span style={{ ...styles.statusText, color: statusColor(p.status) }}>{STATUS_TEXT[p.status]}</span>
+        <span style={{ ...styles.statusText, color: statusColor(p.status) }}>{p.dropped ? '今天放下' : STATUS_TEXT[p.status]}</span>
       </div>
       <div style={styles.timeRow}>
         <span className="ti-led" style={styles.time}>{describePlacementTime(p)}</span>
@@ -198,6 +258,7 @@ function PlacementCard({ placement: p, palette, busy, onToggle, onEdit, onDelete
       </div>
       <div style={styles.ruleText}>{describeRule(rule, palette)}</div>
       {rule.lock && <div style={styles.ruleText}>{describeLock(rule.lock)}</div>}
+      {fallbackText && <div style={styles.ruleText}>{fallbackText}</div>}
       {note && <div style={styles.noteText}>{note}</div>}
       <div style={styles.itemList}>
         {rows.map((item) => {
@@ -257,6 +318,17 @@ const styles: Record<string, CSSProperties> = {
   cardTools: { display: 'flex', justifyContent: 'flex-end', gap: 5 },
   toolKey: { width: 22, height: 22, padding: 0, color: theme.textMuted },
   ruleText: { fontSize: 11, lineHeight: 1.55, color: theme.textSecondary },
+  plan: {
+    display: 'flex', flexDirection: 'column', gap: 5, padding: '8px 9px', borderRadius: 6, flexShrink: 0,
+    background: tiSurface.well, boxShadow: 'inset 0 1px 3px rgba(0,0,0,0.8), 0 1px 0 rgba(255,255,255,0.05)',
+  },
+  planHead: { display: 'grid', gridTemplateColumns: 'auto 1fr auto', alignItems: 'center', gap: 8 },
+  planTitle: { fontSize: 10.5, fontWeight: 800, letterSpacing: 1, color: theme.textMuted },
+  planTrail: { display: 'flex', gap: 5, fontSize: 13, fontWeight: 800 },
+  planStep: { whiteSpace: 'nowrap' },
+  planKey: { height: 22, padding: '0 8px', fontSize: 11 },
+  planLine: { fontSize: 11, lineHeight: 1.55, overflowWrap: 'anywhere' },
+  planLineHead: { fontFamily: theme.fontMono, fontSize: 10.5, marginRight: 6, color: theme.textMuted },
   noteText: { fontSize: 10.5, lineHeight: 1.5, color: ti.textFaint },
   itemList: { display: 'flex', flexDirection: 'column', gap: 4, marginTop: 2 },
   itemRow: { minHeight: 26, display: 'grid', gridTemplateColumns: '16px 1fr', alignItems: 'center', justifyContent: 'stretch', gap: 6, padding: '3px 8px', textAlign: 'left' },

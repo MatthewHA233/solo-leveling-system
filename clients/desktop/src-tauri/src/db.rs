@@ -1508,6 +1508,7 @@ impl Database {
         crate::protocol::init_protocol_tables(&conn)?;
         crate::protocol_genesis::init_genesis_tables(&conn)?;
         crate::islands::init_island_tables(&conn)?;
+        crate::day_plan::init_day_plan_table(&conn)?;
         crate::sync_engine::init_cursor_tables(&conn)?;
         crate::jev::init_jev_tables(&conn)?;
         crate::network::init_network_tables(&conn)?;

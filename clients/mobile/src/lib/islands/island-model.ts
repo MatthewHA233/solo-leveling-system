@@ -4,6 +4,7 @@
 //                  锚还没出现时，用近几天同一条规则的锚时刻平均值估一个位置
 //   日程（fixed）= 钉在钟点上
 //   lock = 这一条进行期间要锁住的应用 / 网站（哪台设备执行哪几项看 platform；执行在各端原生层）
+//   fallback = 当天走不通时怎么退（B、C 方案，算法在桌面端 lib/islands/day-plan.ts）；protocolId = 属于哪份协议
 //   后端只存 JSON（src-tauri/src/islands.rs），结构以这里为准
 // ══════════════════════════════════════════════
 
@@ -53,6 +54,14 @@ export interface IslandLock {
   readonly untilDone: boolean
 }
 
+/** 当天这一条没做上时怎么退 */
+export interface IslandFallback {
+  /** 压短到最少多少分钟还算数；null = 不压短 */
+  readonly minDurationMin: number | null
+  /** true = 保底：退到 C 方案也留着；false = 排不下或到 C 方案时今天放下 */
+  readonly keep: boolean
+}
+
 export interface IslandItem {
   readonly id: string
   readonly title: string
@@ -79,6 +88,10 @@ export interface IslandRule {
   readonly enabled: boolean
   /** null = 不锁 */
   readonly lock: IslandLock | null
+  /** null = 没定：可以往后挪，不压短，到 C 方案时放下 */
+  readonly fallback: IslandFallback | null
+  /** 属于哪份协议（协议不算数的日子这一条不出现）；null = 不属于哪份 */
+  readonly protocolId: string | null
 }
 
 export interface Island {
@@ -183,6 +196,19 @@ export function normalizeLock(raw: unknown): IslandLock | null {
   }
 }
 
+/** 退路收成合法的；什么都没定 = null */
+export function normalizeFallback(raw: unknown, durationMin: number): IslandFallback | null {
+  if (typeof raw !== 'object' || raw === null) return null
+  const o = raw as Record<string, unknown>
+  const wanted = o.minDurationMin == null || o.minDurationMin === '' ? null : snap(clampInt(o.minDurationMin, MIN_DURATION_MIN, DAY_MINUTES, MIN_DURATION_MIN))
+  // 不比原来短就等于没定
+  const minDurationMin = wanted != null && wanted < durationMin ? Math.max(MIN_DURATION_MIN, wanted) : null
+  const keep = o.keep === true
+  return minDurationMin == null && !keep ? null : { minDurationMin, keep }
+}
+
+const PROTOCOL_ID_MAX_CHARS = 80
+
 /** 外来的文档（库里读的 / AI 给的 / 表单填的）收成一条合法规则；名字为空会抛错 */
 export function normalizeRule(raw: unknown): IslandRule {
   const o = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>
@@ -195,6 +221,8 @@ export function normalizeRule(raw: unknown): IslandRule {
   const rawWindowEnd = snap(clampInt(o.windowEnd, 0, DAY_MINUTES, DAY_MINUTES))
   const windowEnd = rawWindowEnd > windowStart ? rawWindowEnd : DAY_MINUTES
   const latest = o.latestStart == null || o.latestStart === '' ? null : snap(clampInt(o.latestStart, 0, DAY_MINUTES - BLOCK_MINUTES, 0))
+  const durationMin = Math.max(MIN_DURATION_MIN, snap(clampInt(o.durationMin, MIN_DURATION_MIN, DAY_MINUTES, DEFAULT_DURATION_MIN)))
+  const protocolId = typeof o.protocolId === 'string' ? o.protocolId.trim().slice(0, PROTOCOL_ID_MAX_CHARS) : ''
   return {
     name,
     kind,
@@ -204,11 +232,13 @@ export function normalizeRule(raw: unknown): IslandRule {
     offsetMin: snap(clampInt(o.offsetMin, 0, MAX_OFFSET_MIN, 0)),
     latestStart: kind === 'after' ? latest : null,
     startMinute: snap(clampInt(o.startMinute, 0, DAY_MINUTES - BLOCK_MINUTES, 0)),
-    durationMin: Math.max(MIN_DURATION_MIN, snap(clampInt(o.durationMin, MIN_DURATION_MIN, DAY_MINUTES, DEFAULT_DURATION_MIN))),
+    durationMin,
     items: normalizeItems(o.items),
     color: typeof o.color === 'string' && HEX_COLOR.test(o.color) ? o.color : null,
     enabled: o.enabled !== false,
     lock: normalizeLock(o.lock),
+    fallback: normalizeFallback(o.fallback, durationMin),
+    protocolId: protocolId || null,
   }
 }
 
@@ -405,6 +435,15 @@ export function describeLock(lock: IslandLock | null): string {
   if (lock.sites.length > 0) parts.push(`${lock.sites.length} 个网站`)
   const gray = lock.apps.filter((e) => e.gray).length + lock.sites.filter((e) => e.gray).length
   return `锁 ${parts.join(' + ')}${gray > 0 ? `（其中 ${gray} 项交给 AI 判断）` : ''}，${lock.untilDone ? '做完才解开' : '到点解开'}`
+}
+
+/** 一句话说清走不通时怎么退；没定返回空串 */
+export function describeFallback(fallback: IslandFallback | null): string {
+  if (!fallback) return ''
+  const parts: string[] = []
+  if (fallback.minDurationMin != null) parts.push(`最短 ${fallback.minDurationMin} 分钟`)
+  parts.push(fallback.keep ? '保底，再晚也留着' : '排不下就放下')
+  return `没做上时：${parts.join('，')}`
 }
 
 /** 落点的时间怎么写：估的前面带「约」 */

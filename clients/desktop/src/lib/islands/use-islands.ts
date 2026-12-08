@@ -1,13 +1,18 @@
 // ══════════════════════════════════════════════
-// 昼夜表 · 浮岛与日程：取规则、当天勾选、近几天记录，算出当天各条的落点
-//   规则 / 勾选变了调 reload；实际记录变了（activityBlocks 是参数）落点自动重算
+// 昼夜表 · 浮岛与日程：取规则、当天勾选、近几天记录、当天的方案，算出当天各条的落点
+//   规则 / 勾选 / 方案变了调 reload；实际记录变了（activityBlocks 是参数）落点自动重算
+//   落点 = 规则排出来的（A）叠上这一天现在的方案（day-plan.ts）；属于协议的那几条，协议不算数的日子不出
 // ══════════════════════════════════════════════
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ActivityBlock, ActivityPalette } from '../../types'
 import { fetchActivityBlocksRange, fetchIslandChecks, fetchIslands } from './island-api'
 import { ESTIMATE_LOOKBACK_DAYS, addDays, computePlacements, toDateKey } from './island-model'
-import type { Island, IslandPlacement } from './island-model'
+import type { Island } from './island-model'
+import { EMPTY_DAY_PLAN, applyDayPlan } from './day-plan'
+import type { DayPlan, PlannedPlacement } from './day-plan'
+import { OPEN_GATE, fetchDayPlan, fetchIslandGate } from './day-plan-api'
+import type { IslandGate } from './day-plan-api'
 
 /** 「此刻」多久更新一次：只影响进行中 / 已错过的判断，不用太勤 */
 const NOW_TICK_MS = 60_000
@@ -16,15 +21,19 @@ interface State {
   readonly islands: readonly Island[]
   readonly checks: ReadonlyMap<string, ReadonlySet<string>>
   readonly history: ReadonlyMap<string, readonly ActivityBlock[]>
-  /** 上面三样是给哪一天取的 */
+  readonly plan: DayPlan
+  readonly gate: IslandGate
+  /** 上面几样是给哪一天取的 */
   readonly dateKey: string
 }
 
-const EMPTY: State = { islands: [], checks: new Map(), history: new Map(), dateKey: '' }
+const EMPTY: State = { islands: [], checks: new Map(), history: new Map(), plan: EMPTY_DAY_PLAN, gate: OPEN_GATE, dateKey: '' }
 
 export interface UseIslands {
   readonly islands: readonly Island[]
-  readonly placements: readonly IslandPlacement[]
+  readonly placements: readonly PlannedPlacement[]
+  /** 这一天的方案（A → B → C） */
+  readonly plan: DayPlan
   readonly error: string | null
   readonly reload: () => void
 }
@@ -52,10 +61,13 @@ export function useIslands(selectedDate: Date, activityBlocks: readonly Activity
       fetchIslands(),
       fetchIslandChecks(day),
       fetchActivityBlocksRange(addDays(day, -ESTIMATE_LOOKBACK_DAYS), addDays(day, -1)),
+      // 方案读不到不挡着落点：当它是 A
+      fetchDayPlan(day).catch(() => EMPTY_DAY_PLAN),
     ])
-      .then(([islands, checks, history]) => {
+      .then(async ([islands, checks, history, plan]) => {
+        const gate = await fetchIslandGate(islands)
         if (cancelled) return
-        setState({ islands, checks, history, dateKey: toDateKey(day) })
+        setState({ islands, checks, history, plan, gate, dateKey: toDateKey(day) })
         setError(null)
       })
       .catch((err) => {
@@ -72,8 +84,8 @@ export function useIslands(selectedDate: Date, activityBlocks: readonly Activity
     if (state.dateKey !== dateKey) return []
     const todayKey = toDateKey(now)
     const dayOffset = dateKey < todayKey ? -1 : dateKey > todayKey ? 1 : 0
-    return computePlacements({
-      islands: state.islands,
+    const base = computePlacements({
+      islands: state.islands.filter((island) => state.gate(island, selectedDate)),
       palette,
       blocks: activityBlocks,
       historyByDate: state.history,
@@ -81,9 +93,12 @@ export function useIslands(selectedDate: Date, activityBlocks: readonly Activity
       dayOffset,
       nowMinute: nowMinuteOf(now),
     })
+    return applyDayPlan(base, state.plan, dayOffset, nowMinuteOf(now))
+    // selectedDate 换了天 dateKey 会变
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state, dateKey, activityBlocks, palette, now])
 
   const reload = useCallback(() => setVersion((v) => v + 1), [])
 
-  return { islands: state.islands, placements, error, reload }
+  return { islands: state.islands, placements, plan: state.dateKey === dateKey ? state.plan : EMPTY_DAY_PLAN, error, reload }
 }

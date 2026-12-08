@@ -3,18 +3,20 @@
 //   该锁 = 今天这一条已经开始（位置是确定的：锚已经记了，或钉在钟点）、里面的事还没全勾完、
 //          并且还没到结束时刻（规则写了「做完才解开」的不看结束时刻）
 //   位置只是估出来的不锁：那件事还没发生，不能凭猜测锁机
+//   今天的方案把它挪走了就跟着挪（按新的时间锁），今天放下了就不锁
 //   真正的拦截在后端（protocol.rs island_lock_sync → protocol_watch.rs），这里只负责告诉它此刻想要什么；
 //   反复告诉同一件事后端不会重复开局
 // ══════════════════════════════════════════════
 
 import { useEffect, useRef } from 'react'
 import type { ActivityPalette } from '../../types'
-import { fetchActivityBlocks } from '../local-api'
 import { syncIslandLock } from '../protocol-api'
 import type { IslandLockWant } from '../protocol-api'
-import { fetchIslandChecks, fetchIslands } from './island-api'
-import { DAY_MINUTES, computePlacements } from './island-model'
-import type { IslandPlacement, LockPlatform } from './island-model'
+import { fetchIslands } from './island-api'
+import { DAY_MINUTES } from './island-model'
+import type { LockPlatform } from './island-model'
+import type { PlannedPlacement } from './day-plan'
+import { loadDay } from './day-plan-api'
 import { LOCK_PLATFORM } from './lock-platform'
 
 const TICK_MS = 30_000
@@ -30,12 +32,12 @@ function timeOfToday(now: Date, minute: number): string {
 }
 
 /** 这些落点里此刻该锁的那一条（好几条都该锁时取最晚开始的） */
-export function pickLockWant(placements: readonly IslandPlacement[], now: Date, platform: LockPlatform): IslandLockWant | null {
+export function pickLockWant(placements: readonly PlannedPlacement[], now: Date, platform: LockPlatform): IslandLockWant | null {
   const nowMinute = now.getHours() * 60 + now.getMinutes()
   let want: IslandLockWant | null = null
   for (const p of placements) {
     const lock = p.island.rule.lock
-    if (!lock || p.start == null || p.end == null) continue
+    if (!lock || p.dropped || p.start == null || p.end == null) continue
     if (p.basis !== 'anchored' && p.basis !== 'fixed') continue
     if (p.status === 'done' || nowMinute < p.start) continue
     if (!lock.untilDone && nowMinute >= p.end) continue
@@ -44,7 +46,8 @@ export function pickLockWant(placements: readonly IslandPlacement[], now: Date, 
     want = {
       islandId: p.island.id,
       name: p.island.rule.name,
-      rev: p.island.updatedAt,
+      // 被挪过的带上新的开始时刻：时间变了，后端要按新的结束时刻重开
+      rev: p.movedFrom != null || p.shrunkFrom != null ? `${p.island.updatedAt}|${p.start}-${p.end}` : p.island.updatedAt,
       intent: lock.intent,
       apps,
       sites: lock.sites,
@@ -72,20 +75,8 @@ export function useIslandLock(palette: ActivityPalette, trigger: unknown): void 
         const now = new Date()
         const lockable = (await fetchIslands()).filter((i) => i.rule.enabled && i.rule.lock)
         if (lockable.length === 0 && !wantedRef.current) return
-        const [checks, blocks] = lockable.length > 0
-          ? await Promise.all([fetchIslandChecks(now), fetchActivityBlocks(now)])
-          : [new Map<string, Set<string>>(), []]
+        const placements = lockable.length > 0 ? (await loadDay(now, paletteRef.current, now)).planned : []
         if (!alive) return
-        const placements = computePlacements({
-          islands: lockable,
-          palette: paletteRef.current,
-          blocks,
-          // 估出来的位置不锁，用不着历史
-          historyByDate: new Map(),
-          checks,
-          dayOffset: 0,
-          nowMinute: now.getHours() * 60 + now.getMinutes(),
-        })
         const want = pickLockWant(placements, now, LOCK_PLATFORM)
         await syncIslandLock(want)
         wantedRef.current = want != null

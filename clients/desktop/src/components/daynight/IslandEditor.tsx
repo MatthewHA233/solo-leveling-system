@@ -1,12 +1,13 @@
 // 浮岛 / 日程的编辑表单（新建和修改共用）。只收集输入，校验交给 normalizeRule
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { Plus, X } from 'lucide-react'
 import type { ActivityPalette } from '../../types'
 import { DAY_MINUTES, minuteToHHmm, newItemId, normalizeRule, parseHHmm } from '../../lib/islands/island-model'
 import type { IslandItem, IslandKind, IslandLock, IslandRule } from '../../lib/islands/island-model'
 import IslandLockEditor from './IslandLockEditor'
+import { fetchProtocols } from '../../lib/protocol-api'
 import { theme, ti, tiInput, tiSurface } from '../../theme'
 
 interface Props {
@@ -37,7 +38,19 @@ export default function IslandEditor({ palette, initial, initialKind, busy, onSa
   const [items, setItems] = useState<readonly IslandItem[]>(initial?.items ?? [])
   const [enabled, setEnabled] = useState(initial?.enabled ?? true)
   const [lock, setLock] = useState<IslandLock | null>(initial?.lock ?? null)
+  const [minDuration, setMinDuration] = useState(initial?.fallback?.minDurationMin != null ? String(initial.fallback.minDurationMin) : '')
+  const [keep, setKeep] = useState(initial?.fallback?.keep ?? false)
+  const [protocolId, setProtocolId] = useState<string | null>(initial?.protocolId ?? null)
+  const [protocols, setProtocols] = useState<readonly { id: string; name: string }[]>([])
   const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    fetchProtocols()
+      .then((list) => { if (alive) setProtocols(list.map((p) => ({ id: p.id, name: p.name }))) })
+      .catch(() => { /* 读不到协议就不给选，原来挂着的那份照样带回去 */ })
+    return () => { alive = false }
+  }, [])
 
   const anchorTag = palette.tags.find((t) => t.id === anchorTagId) ?? null
   const tagResults = useMemo(() => {
@@ -62,6 +75,8 @@ export default function IslandEditor({ palette, initial, initialKind, busy, onSa
         color: initial?.color ?? null,
         enabled,
         lock,
+        fallback: { minDurationMin: minDuration.trim() === '' ? null : minDuration, keep },
+        protocolId,
       })
       setError(null)
       onSave(rule)
@@ -152,6 +167,27 @@ export default function IslandEditor({ palette, initial, initialKind, busy, onSa
           </button>
         </div>
       </Field>
+
+      <div style={styles.field}>
+        <span style={styles.label}>到点没做上时</span>
+        <span style={styles.hint}>当天会自动换到 B 方案把它往后放，还没做上再换到 C。带「做完才解开」的锁的不挪</span>
+        <div style={styles.cols}>
+          <input value={minDuration} inputMode="numeric" onChange={(e) => setMinDuration(e.target.value)} placeholder="最短几分钟" aria-label="最短几分钟" style={styles.input} />
+          <button type="button" className="ti-key" data-active={keep ? '1' : undefined} onClick={() => setKeep((v) => !v)} style={styles.enableKey}>
+            {keep ? '保底：再晚也留着' : '排不下就今天放下'}
+          </button>
+        </div>
+      </div>
+
+      {(protocols.length > 0 || protocolId) && (
+        <Field label="属于哪份协议" hint="选了以后，协议不算数的日子（过了期限、不在循环里）这一条不出现">
+          <select value={protocolId ?? ''} onChange={(e) => setProtocolId(e.target.value || null)} style={styles.input}>
+            <option value="">不属于哪份协议</option>
+            {protocolId && !protocols.some((p) => p.id === protocolId) && <option value={protocolId}>（那份协议已经不在了）</option>}
+            {protocols.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        </Field>
+      )}
 
       <div style={styles.field}>
         <span style={styles.label}>这段时间锁住</span>

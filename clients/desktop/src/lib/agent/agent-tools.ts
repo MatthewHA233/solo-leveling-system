@@ -10,6 +10,7 @@ import type { ToolDefinition } from '../llm/types'
 import { DAYNIGHT_TOOLS } from './agent-tools-daynight'
 import { TRANSCRIBE_TOOLS } from './agent-tools-transcribe'
 import { APP_TOOLS } from './agent-tools-apps'
+import { DAY_PLAN_TOOLS } from './agent-tools-dayplan'
 import { NOTE_TOOLS } from './agent-tools-notes'
 import { THOUGHT_TOOLS } from './agent-tools-thoughts'
 import { PROTOCOL_TOOLS } from './agent-tools-protocol'
@@ -498,6 +499,7 @@ const ALL_TOOLS: readonly Tool[] = [
   ...DAYNIGHT_TOOLS,
   ...TRANSCRIBE_TOOLS,
   ...APP_TOOLS,
+  ...DAY_PLAN_TOOLS,
   ...NOTE_TOOLS,
   ...PROTOCOL_TOOLS,
 ]

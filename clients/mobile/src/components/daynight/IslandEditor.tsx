@@ -70,6 +70,9 @@ export default function IslandEditor({ palette, initial, initialKind, busy, onSa
         enabled,
         // 锁名单现在只在桌面端编辑；这里原样带回去，免得在手机上改一下就丢了
         lock: initial?.lock ?? null,
+        // 退路和所属协议也只在桌面端编辑，同样原样带回
+        fallback: initial?.fallback ?? null,
+        protocolId: initial?.protocolId ?? null,
       })
       setError(null)
       onSave(rule)

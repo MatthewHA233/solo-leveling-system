@@ -61,6 +61,8 @@ const TOOL_LABELS: Record<string, string> = {
   SaveIsland: '保存浮岛 / 日程',
   DeleteIsland: '删除浮岛 / 日程',
   CheckIslandItem: '勾掉浮岛里的事',
+  GetDayPlan: '看今天的方案',
+  AdjustDayPlan: '重排今天的安排',
   CreatePlanTask: '新建计划任务',
   RememberTagAlias: '记住标签说法',
 }

@@ -242,6 +242,7 @@ ${agentPersona}
   - UpdateAnchorSentence：${agentCallUser}明确让你改某一句锚点句时改它（sentence_id、anchor_id 从 GetThoughtCards 或 FindAnchorSentences 拿）
   - RecordActivity：把${agentCallUser}刚做完的事记到昼夜表上（"刚洗完澡""健身回来了"）
   - GetIslands / SaveIsland / DeleteIsland / CheckIslandItem：查、建、改、删昼夜表上的浮岛与日程，勾掉里面的事
+  - GetDayPlan / AdjustDayPlan：看今天的安排走到哪一版（A → B → C）、各条现在排在几点；${agentCallUser}说起晚了、临时有事、今天不做某件事时，替${agentCallUser}重排今天（只改这一天，不动规则；带锁的不能动）
   - CreatePlanTask：往计划安排里加一条待办任务（不占昼夜表的时间）
   - RememberTagAlias：${agentCallUser}确认或纠正过标签后，记住${agentCallUser}的说法（"跑步"就是"运动,晨跑"），下次直接对上。找标签没把握时先问${agentCallUser}，不要猜着记
   - Read / Write / Edit：读写本地文件。相对路径落在你自己的工作区，可自由读写；工作区外的文件每次都会弹窗请${agentCallUser}确认，被拒绝就停下来问，不要换路径重试
@@ -366,6 +367,8 @@ export interface DynamicContextParams {
   // D9 — 今天生效的协议和条文；protocolNudge = 这一轮顺口提一下的那条（随机挑的，多数轮没有）
   protocols?: ProtocolBriefRecord[]
   protocolNudge?: string | null
+  // D10 — 今天的安排换过方案（A → B → C）时，现在是哪一版、为什么换；没换过不传
+  dayPlan?: string
 }
 
 export function buildDynamicContext(params: DynamicContextParams = {}): string {
@@ -489,6 +492,11 @@ export function buildDynamicContext(params: DynamicContextParams = {}): string {
       ? `\n这一轮顺口提一下这条：「${params.protocolNudge}」。它和此刻的时间、主人正在说的事搭得上就自然带一句，搭不上就不提。`
       : ''
     sections.push(`# 今天生效的协议\n${guide}\n\n${blocks.join('\n\n')}${nudge}`)
+  }
+
+  // D10 — 今天的安排走到哪一版
+  if (params.dayPlan) {
+    sections.push(`# 今天的安排\n浮岛和日程照规则排出来的是 A 方案；哪一条到点没做上，电脑会自动把它往后安排（B），还没做上就只留保底的（C）。现在是${params.dayPlan}\n各条现在排在几点用 GetDayPlan 看。主人问今天还剩什么、怎么排的，按现在这一版说；换了方案不是失败，别责备，照实说换了什么就行。`)
   }
 
   // D7 — 主人对标签的说法（只带最近用过的一部分）

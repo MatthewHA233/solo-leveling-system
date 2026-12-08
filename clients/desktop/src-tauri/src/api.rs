@@ -2344,6 +2344,7 @@ pub fn create_router(
         .merge(crate::notes_api::routes())
         .merge(crate::protocols_api::routes())
         .merge(crate::islands::routes())
+        .merge(crate::day_plan::routes())
         .merge(crate::network::routes())
         .merge(crate::anthropic::routes())
         .merge(crate::gemini::routes())
