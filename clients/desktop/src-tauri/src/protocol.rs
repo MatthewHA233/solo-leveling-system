@@ -136,11 +136,24 @@ pub struct SessionRules {
     /// 浮岛带的锁：申请时那条规则的版本（浮岛的 updated_at）。规则改过 = 换一局
     #[serde(default)]
     pub source_rev: String,
+    /// 盖满屏幕的锁屏（lock_screen.rs）：监督规则「锁屏」强度又选了白名单时开的局
+    #[serde(default)]
+    pub cover: bool,
 }
 
-/// 浮岛 / 日程此刻想要的锁（前端按当天落点算出来的）
+fn block_mode() -> LockMode {
+    LockMode::Block
+}
+
+/// 浮岛 / 日程此刻想要的锁（前端按当天落点算出来的），监督规则也用它（watch_schedule.rs）
 #[derive(Debug, Deserialize)]
 pub struct IslandLockWant {
+    /// block 锁名单（只拦名单里的，浮岛的锁都是这种）/ allow 白名单（监督规则的锁屏强度：名单之外都拦）
+    #[serde(default = "block_mode")]
+    pub mode: LockMode,
+    /// 盖满屏幕的锁屏（只有监督规则的锁屏强度会给）
+    #[serde(default)]
+    pub cover: bool,
     pub island_id: String,
     pub name: String,
     /// 浮岛的 updated_at
@@ -299,7 +312,8 @@ pub(crate) fn init_protocol_tables(conn: &Connection) -> Result<(), String> {
         );
     "#).map_err(|e| format!("创建协议表失败: {}", e))?;
     crate::protocol_charter::init_charter_tables(conn)?;
-    crate::watch_rules::init_watch_tables(conn)
+    crate::watch_rules::init_watch_tables(conn)?;
+    crate::watch_usage::init_usage_table(conn)
 }
 
 // ── 应用分类：一个应用（exe 名）挂哪几个活动标签 ──
@@ -651,6 +665,7 @@ impl Database {
             intent,
             mode: LockMode::Allow,
             source_rev: String::new(),
+            cover: false,
         };
         let rules_json = serde_json::to_string(&rules).map_err(|e| e.to_string())?;
         let id = Uuid::new_v4().to_string();
@@ -711,7 +726,8 @@ impl Database {
         let name = clean_name(&want.name)?;
         let apps = clean_entries(want.apps)?;
         let sites = clean_entries(want.sites)?;
-        if apps.is_empty() && sites.is_empty() {
+        // 白名单可以是空的（除了 Solevup 什么都不能用）；锁名单空了就没什么可锁
+        if want.mode == LockMode::Block && apps.is_empty() && sites.is_empty() {
             return Ok(IslandLockSyncResult { state: "skipped", reason: Some("锁名单是空的".into()), session: None, changed });
         }
         let planned_end = match want.end_at.as_deref() {
@@ -755,8 +771,9 @@ impl Database {
             sites,
             strength: Strength::Soft,
             intent: if intent.is_empty() { name.clone() } else { intent },
-            mode: LockMode::Block,
+            mode: want.mode,
             source_rev: want.rev,
+            cover: want.cover,
         };
         let rules_json = serde_json::to_string(&rules).map_err(|e| e.to_string())?;
         let id = Uuid::new_v4().to_string();

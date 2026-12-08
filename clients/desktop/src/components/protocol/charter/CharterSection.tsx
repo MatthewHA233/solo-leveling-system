@@ -1,7 +1,11 @@
 // ══════════════════════════════════════════════
 // 协议志 · 协议的制定：改这份协议的地方（只读的呈现在 CharterDocument）。
-//   和呈现同一个版式，直接在上面改：来路（每行末尾的「＋」挑锚点句）、条文（点图标换执行方式，设备条文下面是它调用的监督规则）、
-//   一行「什么时候做」点开才展开期限和循环；再下面是「监督规则」一节（RuleShelf），一直都在：全部规则的卡片，新建和改都在这里。
+//   最上面「现在」（ProtocolNow）：这份协议在哪一步、今天算不算数、电脑此刻在管什么。
+//   下面按顺序四步，每步一个标题和一句说明（主人：「我们现在的规律作息协议，完全不知道怎么写」）：
+//     一、为什么：来路（每行末尾的「＋」挑锚点句）
+//     二、约定哪几条：条文，每条后面三选一定靠什么执行，电脑管的条文下面选用规则
+//     三、电子设备怎么管：全部监督规则的卡片（RuleShelf），开关 = 这份协议用不用它
+//     四、什么时候算数：一行循环和期限，点开才展开来改
 //   设计见 docs/协议志梳理/05；数据在 lib/protocol-charter-api.ts（后端 protocol_charter.rs）。
 //   磨合期：写下第一条条文起 3 天，这里随便改；过了以后条文、期限、循环只读，要改跟 Fairy 说理由（来路随时能改）。
 //   每次改动后端留一版，最下面「改动记录」能翻。
@@ -15,6 +19,7 @@ import {
 } from '../../../lib/protocol-charter-api'
 import ClauseList from './ClauseList'
 import { RuleShelf } from './ClauseRules'
+import ProtocolNow from './ProtocolNow'
 import ScheduleEditor from './ScheduleEditor'
 import SourceColumns from './SourceColumns'
 import type { CharterData } from './use-charter'
@@ -65,6 +70,15 @@ function VersionList({ protocolId }: { protocolId: string }) {
   )
 }
 
+function StepHead({ title, hint }: { title: string; hint: string }) {
+  return (
+    <div className="pd-step">
+      <h3 className="pd-shelf-title">{title}</h3>
+      <span className="pl-hint">{hint}</span>
+    </div>
+  )
+}
+
 export default function CharterSection({ protocolId, data, lib, palette }: {
   protocolId: string
   data: CharterData
@@ -94,12 +108,19 @@ export default function CharterSection({ protocolId, data, lib, palette }: {
         </div>
       )}
 
+      <ProtocolNow view={view} rules={lib.rules} />
+
+      <StepHead title="一、为什么" hint="这份协议为了什么。从笔记里的锚点句挑，可以先空着" />
       <SourceColumns sources={charter.sources} onChange={(sources) => save({ ...charter, sources })} />
 
+      <StepHead title="二、约定哪几条" hint="每条一句短话，后面选谁来管：电脑管 = 到点按监督规则拦；Fairy 管 = 到时候 Fairy 来提醒；靠自己 = 不检查" />
       <div className="pd-edit-clauses">
         <ClauseList clauses={charter.clauses} lib={lib} editable={view.open} onChange={(clauses) => save({ ...charter, clauses })} />
       </div>
 
+      <RuleShelf lib={lib} palette={palette} clauses={charter.clauses} editable={view.open} onClauses={(clauses) => save({ ...charter, clauses })} />
+
+      <StepHead title="四、什么时候算数" hint="没设循环 = 每天；不设期限 = 一直算。点下面这一行改" />
       {/* 什么时候做：平时就是一行字，点它才展开来改 */}
       <button type="button" className="pd-foot pd-foot-btn" aria-expanded={scheduleOpen} disabled={!view.open} onClick={() => setScheduleOpen((v) => !v)}>
         {recurText(charter.recur)} · {termText(view)}
@@ -115,8 +136,6 @@ export default function CharterSection({ protocolId, data, lib, palette }: {
           />
         </div>
       )}
-
-      <RuleShelf lib={lib} palette={palette} />
 
       {view.since !== null && <VersionList protocolId={protocolId} />}
     </>

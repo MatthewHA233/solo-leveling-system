@@ -12,6 +12,7 @@ import {
   clauseOrdinal, recurText, ROLE_META, SOURCE_ROLES, termText, TOOL_META, type CharterView,
 } from '../../../lib/protocol-charter-api'
 import { rangeText, ruleRecurText, STRENGTH_META, type WatchRule } from '../../../lib/watch-rules-api'
+import ProtocolNow from './ProtocolNow'
 import ToolIcon from './ToolIcon'
 import './charter.css'
 
@@ -49,6 +50,7 @@ export default function CharterDocument({ name, view, rules }: {
   return (
     <article>
       <h2 className="pd-title">{name}</h2>
+      <ProtocolNow view={view} rules={rules} />
 
       {empty && <div className="pl-hint" style={{ marginTop: 14 }}>还是空的。跟 Fairy 说你想立什么，它来起草；或者点右上角「制定」自己写。</div>}
 
@@ -89,6 +91,7 @@ export default function CharterDocument({ name, view, rules }: {
                 </span>
                 <div className="pd-clause-body">
                   <div className="pd-clause-text">{c.text}</div>
+                  {c.tool === 'device' && called.length === 0 && <div className="pd-rule pd-rule-missing">还没选用监督规则，电脑不会管</div>}
                   {called.map((r) => (
                     <div key={r.id} className="pd-rule" data-off={r.enabled ? undefined : '1'}>
                       <span className="pd-rule-name">{r.name}</span>

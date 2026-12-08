@@ -16,7 +16,7 @@ pub(crate) const PERCEPTION_BUCKETS_TABLE: &str = "perception_buckets_windows";
 #[cfg(windows)]
 pub(crate) const PERCEPTION_EVENTS_TABLE: &str = "perception_events_windows";
 #[cfg(windows)]
-const APP_CATALOG_TABLE: &str = "app_catalog_windows";
+pub(crate) const APP_CATALOG_TABLE: &str = "app_catalog_windows";
 #[cfg(windows)]
 const PERCEPTION_PLATFORM: &str = "win";
 
@@ -25,7 +25,7 @@ pub(crate) const PERCEPTION_BUCKETS_TABLE: &str = "perception_buckets_macos";
 #[cfg(target_os = "macos")]
 pub(crate) const PERCEPTION_EVENTS_TABLE: &str = "perception_events_macos";
 #[cfg(target_os = "macos")]
-const APP_CATALOG_TABLE: &str = "app_catalog_macos";
+pub(crate) const APP_CATALOG_TABLE: &str = "app_catalog_macos";
 #[cfg(target_os = "macos")]
 const PERCEPTION_PLATFORM: &str = "mac";
 
@@ -34,7 +34,7 @@ pub(crate) const PERCEPTION_BUCKETS_TABLE: &str = "perception_buckets";
 #[cfg(all(not(windows), not(target_os = "macos")))]
 pub(crate) const PERCEPTION_EVENTS_TABLE: &str = "perception_events";
 #[cfg(all(not(windows), not(target_os = "macos")))]
-const APP_CATALOG_TABLE: &str = "app_catalog";
+pub(crate) const APP_CATALOG_TABLE: &str = "app_catalog";
 #[cfg(all(not(windows), not(target_os = "macos")))]
 const PERCEPTION_PLATFORM: &str = "desktop";
 

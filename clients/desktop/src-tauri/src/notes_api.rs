@@ -31,6 +31,7 @@
 //   GET    /api/notes/thoughts?before=&limit=  全部想法卡片（批注 + 单独写的），按时间倒序
 //   POST   /api/notes/thoughts              单独写一张（未关联语境）
 //   GET    /api/notes/thoughts/heatmap?since=  每天写了几张
+//   PATCH  /api/notes/loose-sentences/{id}  改一句还游离着的锚点句 { text?, category?, delete? }（已经归到锚点底下的去锚点页里改）
 //   ── 语境 ──
 //   GET    /api/notes/contexts              已经生成的语境页
 //   POST   /api/notes/contexts/ensure       打开某个语境：有就用，没有就建
@@ -49,7 +50,7 @@ use axum::{
     extract::{DefaultBodyLimit, FromRef, Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Json, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post},
     Router,
 };
 use serde::Deserialize;
@@ -111,6 +112,7 @@ where
         .route("/api/notes/sentences/{page_id}/{block_id}/versions", get(sentence_versions))
         .route("/api/notes/thoughts", get(list_thoughts).post(create_thought))
         .route("/api/notes/thoughts/heatmap", get(thought_heatmap))
+        .route("/api/notes/loose-sentences/{id}", patch(update_loose_sentence))
         .route("/api/notes/contexts", get(list_contexts))
         .route("/api/notes/contexts/ensure", post(ensure_context))
         .route("/api/notes/vault", get(vault_get).put(vault_set))
@@ -333,6 +335,18 @@ async fn list_thoughts(State(db): State<Db>, Query(query): Query<ThoughtsQuery>)
 
 async fn create_thought(State(db): State<Db>, Json(body): Json<CreateThoughtRequest>) -> Json<ApiResponse<NotePageMeta>> {
     reply(db.notes_create_thought(body).await)
+}
+
+#[derive(Deserialize)]
+struct LooseSentencePatch {
+    text: Option<String>,
+    category: Option<String>,
+    #[serde(default)]
+    delete: bool,
+}
+
+async fn update_loose_sentence(State(db): State<Db>, Path(id): Path<String>, Json(body): Json<LooseSentencePatch>) -> Json<ApiResponse<()>> {
+    reply(db.notes_update_loose_sentence(&id, body.text.as_deref(), body.category.as_deref(), body.delete).await)
 }
 
 #[derive(Deserialize)]

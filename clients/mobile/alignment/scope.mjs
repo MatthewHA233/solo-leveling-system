@@ -45,6 +45,7 @@ export const SCOPE = [
       { file: `${D}lib/agent/tool-call-view.ts`, target: `${M}lib/agent/tool-call-view.ts` },
       { file: `${D}lib/agent/chat-compaction.ts`, target: `${M}lib/agent/chat-compaction.ts` },
       { file: `${D}lib/agent/agent-tools.ts`, target: `${M}lib/agent/tools/` },
+      { file: `${D}lib/agent/agent-tools-thoughts.ts`, target: `${M}lib/agent/tools/thought-tools.ts` },
       { file: `${D}lib/agent/index.ts`, target: `${M}lib/agent/index.ts` },
       { file: `${D}lib/bili-transcript.ts`, target: `${M}lib/agent/tools/` },
       { file: `${R}fairy_fs.rs`, target: `${K}fairyfs/` },

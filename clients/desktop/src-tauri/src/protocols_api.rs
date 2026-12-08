@@ -12,6 +12,9 @@
 //   GET/POST /api/watch-rules、  PATCH/DELETE /api/watch-rules/{id}、  POST …/{id}/clone   全局的监督规则
 //   GET    /api/protocol-session                    进行中的一局（没有 = null）
 //   POST   /api/protocol-session/stop               申请结束 / 冷却到了就结束
+//   GET    /api/lock-screen/apps                    锁屏上那排应用：exe 名 + 正式名称
+//   POST   /api/lock-screen/open-app                锁屏上打开白名单里的应用（只限本机）
+//   POST   /api/lock-screen/main                    锁屏上回 Solevup（只限本机）
 //   POST   /api/protocol-session/stop/cancel        撤回结束申请
 //   GET    /api/protocol-sessions?date=YYYY-MM-DD   某天的各局
 //   GET    /api/protocol-sessions/{id}/intercepts   这一局的拦截记录
@@ -61,6 +64,9 @@ pub fn routes() -> Router<ApiState> {
         .route("/api/watch-rules", get(rules_list).post(rule_create))
         .route("/api/watch-rules/{id}", patch(rule_update).delete(rule_delete))
         .route("/api/watch-rules/{id}/clone", post(rule_clone))
+        .route("/api/lock-screen/apps", get(lock_apps))
+        .route("/api/lock-screen/open-app", post(lock_open_app))
+        .route("/api/lock-screen/main", post(lock_show_main))
         .route("/api/protocol-session", get(current))
         .route("/api/protocol-session/stop", post(stop))
         .route("/api/protocol-session/stop/cancel", post(cancel_stop))
@@ -182,6 +188,25 @@ async fn start(
         session_changed(&state, session);
     }
     reply(result)
+}
+
+#[derive(Deserialize)]
+struct LockOpenAppBody {
+    app: String,
+}
+
+/// 锁屏上点白名单里的一个应用：开着的拿到前面，没开着的启动（lock_screen.rs open_app）
+async fn lock_open_app(State(state): State<ApiState>, Json(body): Json<LockOpenAppBody>) -> Json<ApiResponse<&'static str>> {
+    reply(crate::lock_screen::open_app(&state.db, &body.app).await)
+}
+
+async fn lock_apps(State(state): State<ApiState>) -> Json<ApiResponse<Vec<crate::lock_screen::LockApp>>> {
+    reply(crate::lock_screen::apps(&state.db).await)
+}
+
+/// 锁屏上点「回 Solevup」
+async fn lock_show_main(State(state): State<ApiState>) -> Json<ApiResponse<bool>> {
+    reply(crate::lock_screen::show_main(state.app_handle.as_ref()))
 }
 
 async fn current(State(state): State<ApiState>) -> Json<ApiResponse<Option<ProtocolSession>>> {

@@ -19,9 +19,11 @@ import {
 } from '../../../lib/app-tags-api'
 import '../lock/lock.css'
 import './apps.css'
+import AppIcon from '../../AppIcon'
 
 /** 不到这么久的不列，免得一闪而过的窗口占满页面 */
 const MIN_SECONDS = 60
+const APP_ICON_SIZE = 16
 const REFRESH_MS = 60_000
 
 function sameDay(a: Date, b: Date): boolean {
@@ -147,7 +149,10 @@ export default function AppUsageView({ palette }: { readonly palette: ActivityPa
                 const pending = link?.source === 'ai' && tags.length > 0
                 return (
                   <div key={u.app} className="pa-row" title={u.titles.map((t) => `${durationText(t.seconds)}  ${t.title}`).join('\n')}>
-                    <span className="pa-app">{u.app}</span>
+                    <span className="pa-app">
+                      <AppIcon app={u.app} size={APP_ICON_SIZE} fallback={<span className="pa-app-noicon" />} />
+                      <span className="pa-app-name">{u.app}</span>
+                    </span>
                     <span className="pa-bar"><span style={{ width: `${Math.max(2, (u.seconds / longest) * 100)}%` }} /></span>
                     <span className="pa-time">{durationText(u.seconds)}</span>
                     <span className="pa-tags">

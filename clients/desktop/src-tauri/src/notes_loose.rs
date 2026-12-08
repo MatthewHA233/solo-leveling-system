@@ -8,6 +8,8 @@
 //
 //   旧的记卡入口（/api/context/cards、/api/context/bindings，手机端和桌面端的 Fairy 都在用）
 //   由 api.rs 转到这里，所以没更新的手机端记的卡也进笔记。
+//   Fairy 记的卡可以带一段引用（这张卡是听哪段原文想到的，比如视频转录里的一句），放成卡片最上面的引用块；
+//   之后改卡片的字只换引用块下面的话，引用块留着。
 // ══════════════════════════════════════════════
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -170,6 +172,33 @@ fn nearby_sentence_refs(conn: &Connection, thought_id: &str) -> Result<Vec<(Stri
     Ok(out)
 }
 
+const QUOTE_BLOCK: &str = "quote";
+/// 引用最多留多少字
+const QUOTE_MAX_CHARS: usize = 600;
+
+/// 一块里的纯文字（行内内容里的字连起来）
+fn block_plain_text(block: &serde_json::Value) -> String {
+    block.get("content").and_then(|c| c.as_array()).map(|items| {
+        items.iter().filter_map(|i| i.get("text").and_then(|t| t.as_str())).collect::<String>()
+    }).unwrap_or_default()
+}
+
+/// 想法卡片的正文：有引用就先放引用块（多行就多块），再是自己的话
+fn thought_body(quote: &str, text: &str) -> (serde_json::Value, String) {
+    let mut blocks: Vec<serde_json::Value> = quote.lines().map(str::trim).filter(|l| !l.is_empty()).map(|line| serde_json::json!({
+        "id": Uuid::new_v4().to_string(),
+        "type": QUOTE_BLOCK,
+        "props": {},
+        "content": [{ "type": "text", "text": line, "styles": {} }],
+        "children": [],
+    })).collect();
+    if let serde_json::Value::Array(rest) = text_to_blocks(text) {
+        blocks.extend(rest);
+    }
+    let plain = if quote.trim().is_empty() { text.trim().to_string() } else { format!("{}\n{}", quote.trim(), text.trim()) };
+    (serde_json::Value::Array(blocks), plain)
+}
+
 /// 旧入口用的一张笔记想法卡片
 pub struct LegacyThought {
     pub id: String,
@@ -185,13 +214,14 @@ impl Database {
             .optional().ok().flatten().is_some()
     }
 
-    /// Fairy 记一张想法卡片。source_bvid 是它源于哪个视频（那个视频有语境页就关联上）。
-    /// 刚刚记过一张说同一件事的，就返回那一张，不另建。
-    pub async fn notes_fairy_thought(&self, text: &str, source_bvid: Option<&str>) -> Result<String, String> {
+    /// Fairy 记一张想法卡片。source_bvid 是它源于哪个视频（那个视频有语境页就关联上）；
+    /// quote 是它是听哪段原文想到的（放成最上面的引用块）。刚刚记过一张说同一件事的，就返回那一张，不另建。
+    pub async fn notes_fairy_thought(&self, text: &str, source_bvid: Option<&str>, quote: Option<&str>) -> Result<String, String> {
         let text = text.trim();
         if text.is_empty() {
             return Err("想法是空的".to_string());
         }
+        let quote: String = quote.map(str::trim).unwrap_or("").chars().take(QUOTE_MAX_CHARS).collect();
         let conn = self.conn.lock().await;
         let since = (chrono::Local::now() - chrono::Duration::seconds(DUPLICATE_WINDOW_SECS))
             .format("%Y-%m-%d %H:%M:%S").to_string();
@@ -203,7 +233,8 @@ impl Database {
         if let Some((id, _)) = recent.into_iter().find(|(_, body)| similarity(body, text) >= DUPLICATE_SIMILARITY) {
             return Ok(id);
         }
-        let meta = insert_page(&conn, None, "thought", "", None, text_to_blocks(text), text, None)?;
+        let (content, content_text) = thought_body(&quote, text);
+        let meta = insert_page(&conn, None, "thought", "", None, content, &content_text, None)?;
         if let Some(bvid) = source_bvid.map(str::trim).filter(|b| !b.is_empty()) {
             let context: Option<String> = conn.query_row(
                 "SELECT id FROM note_pages WHERE kind = 'context' AND source_kind = 'bili' AND source_id = ? AND deleted_at IS NULL LIMIT 1",
@@ -253,6 +284,23 @@ impl Database {
             out.push(row);
         }
         Ok(out)
+    }
+
+    /// 换掉一张单独写的想法卡片的话：最上面的引用块留着，下面的换成 text。返回新的正文和纯文字（调用方拿去存）
+    pub async fn notes_thought_rewrite(&self, id: &str, text: &str) -> Result<(serde_json::Value, String), String> {
+        let conn = self.conn.lock().await;
+        let content: String = conn.query_row(
+            "SELECT content FROM note_pages WHERE id = ? AND kind = 'thought' AND deleted_at IS NULL",
+            params![id],
+            |row| row.get(0),
+        ).optional().map_err(|e| e.to_string())?.ok_or_else(|| "这张想法卡片不在了".to_string())?;
+        let blocks: Vec<serde_json::Value> = serde_json::from_str(&content).unwrap_or_default();
+        let quote = blocks.iter()
+            .take_while(|b| b.get("type").and_then(|t| t.as_str()) == Some(QUOTE_BLOCK))
+            .map(block_plain_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        Ok(thought_body(&quote, text))
     }
 
     pub async fn notes_card_sentences(&self, card_id: &str) -> Result<Vec<CardSentence>, String> {
@@ -307,6 +355,18 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thought_body_keeps_quote_on_top() {
+        let (blocks, plain) = thought_body("原来是这么回事", "我想试试");
+        let kinds: Vec<&str> = blocks.as_array().unwrap().iter().map(|b| b["type"].as_str().unwrap()).collect();
+        assert_eq!(kinds, vec!["quote", "paragraph"]);
+        assert_eq!(block_plain_text(&blocks[0]), "原来是这么回事");
+        assert_eq!(plain, "原来是这么回事\n我想试试");
+        let (only, plain) = thought_body("", "只有自己的话");
+        assert_eq!(only.as_array().unwrap().len(), 1);
+        assert_eq!(plain, "只有自己的话");
+    }
 
     #[test]
     fn similar_sayings_count_as_one() {

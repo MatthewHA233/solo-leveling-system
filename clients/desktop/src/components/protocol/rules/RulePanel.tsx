@@ -158,7 +158,11 @@ export default function RulePanel({ rule, lib, palette, autoFocusName = false, o
           <button type="button" className="ti-key wr-small" onClick={() => setConfirmDelete(true)}><Trash2 size={12} /> 删除</button>
         )}
       </div>
-      {rule.usedBy.length > 0 && <div className="pl-hint">《{rule.usedBy.join('》《')}》在调用这条规则，这里改了它们都跟着变</div>}
+      {rule.usedBy.length > 0 ? (
+        <div className="pl-hint">《{rule.usedBy.join('》《')}》在调用这条规则，这里改了它们都跟着变</div>
+      ) : (
+        <div className="pl-warn">还没有协议用这条规则，不会管。回到协议页，打开这张卡片右上角的开关。</div>
+      )}
 
       <div className="wr-block">
         <div className="wr-block-head"><span className="wr-block-title">什么时候管</span></div>

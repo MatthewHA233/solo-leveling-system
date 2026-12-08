@@ -1,11 +1,13 @@
 // ══════════════════════════════════════════════
-// Fairy 的笔记工具：读笔记（搜、读一页、找锚点句）+ 提议往笔记里记一条（主人在聊天栏里的选择题上定）。
-//   笔记是所有文字的底座（components/notes/，后端 notes.rs）。Fairy 不直接写笔记：记不记、记成哪句由主人定。
+// Fairy 的笔记工具：读笔记（搜、读一页、找锚点句）+ 提议往笔记里记一条（主人在聊天栏里的选择题上定）
+//   + 主人明确让它改某一句锚点句时直接改（UpdateAnchorSentence）。
+//   笔记是所有文字的底座（components/notes/，后端 notes.rs）。Fairy 不直接往笔记里记新东西：记不记、记成哪句由主人定。
 //   只有桌面端有：手机端还没有笔记。
 // ══════════════════════════════════════════════
 
 import { blocksToText } from '../../components/notes/note-model'
-import { fetchNotePage, findSentences, searchNotes } from '../notes-api'
+import { fetchAnchorSentences, fetchNotePage, findSentences, searchNotes, updateLooseSentence } from '../notes-api'
+import { retitleOutlineBlock } from '../../components/notes/anchor-outline'
 import { fetchProtocols } from '../protocol-api'
 import type { ToolDefinition } from '../llm/types'
 import { CATEGORY_LABEL, proposeNote, type SentenceCategory } from './note-proposals'
@@ -137,6 +139,52 @@ const findAnchorSentencesTool: NoteTool = {
   },
 }
 
+// ── UpdateAnchorSentence ──
+
+const updateAnchorSentenceTool: NoteTool = {
+  definition: {
+    type: 'function',
+    function: {
+      name: 'UpdateAnchorSentence',
+      description:
+        '改一句锚点句的字（整句换掉）。只在主人明确让你改某一句时用。' +
+        'sentence_id 和 anchor_id 从 GetThoughtCards（卡片下面的锚点句）或 FindAnchorSentences 的结果里拿：' +
+        '已经归到锚点底下的句子两个都要传；还没归到锚点的（结果里写着「还没归到锚点」）只传 sentence_id。' +
+        '锚点句是一句带姿态的完整短句，用主人的词，不拔高、不加他没说的意思。改完把新句子念给主人确认。',
+      parameters: {
+        type: 'object',
+        properties: {
+          sentence_id: { type: 'string', description: '要改的那一句的 sentence_id' },
+          anchor_id: { type: 'string', description: '它在哪个锚点底下（anchor_id）；还没归到锚点的不传' },
+          new_text: { type: 'string', description: '改好的整句' },
+        },
+        required: ['sentence_id', 'new_text'],
+      },
+    },
+  },
+  async execute(args) {
+    const sentenceId = text(args.sentence_id)
+    const anchorId = text(args.anchor_id)
+    const newText = text(args.new_text)
+    if (!sentenceId || !newText) return '缺少参数：sentence_id 或 new_text'
+    if (!anchorId) {
+      try {
+        await updateLooseSentence(sentenceId, { text: newText })
+      } catch (e) {
+        const why = e instanceof Error ? e.message : String(e)
+        return `没改成：${why}。如果这一句已经归到锚点底下，带上它的 anchor_id 再调一次`
+      }
+      return `已改好这句（还没归到锚点）：${newText}`
+    }
+    const sentences = await fetchAnchorSentences(anchorId)
+    if (!sentences.some((s) => s.blockId === sentenceId)) {
+      return '这个锚点底下没有这一句（可能挪走或删掉了）。先用 FindAnchorSentences 重新找到它的 anchor_id 和 sentence_id'
+    }
+    await retitleOutlineBlock(anchorId, sentenceId, newText)
+    return `已改好这句锚点句：${newText}`
+  },
+}
+
 // ── ProposeNote ──
 
 const proposeNoteTool: NoteTool = {
@@ -188,4 +236,4 @@ const proposeNoteTool: NoteTool = {
   },
 }
 
-export const NOTE_TOOLS: readonly NoteTool[] = [searchNotesTool, readNotePageTool, findAnchorSentencesTool, proposeNoteTool]
+export const NOTE_TOOLS: readonly NoteTool[] = [searchNotesTool, readNotePageTool, findAnchorSentencesTool, updateAnchorSentenceTool, proposeNoteTool]

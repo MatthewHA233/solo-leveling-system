@@ -10,10 +10,12 @@
   border-bottom: 1px solid rgba(255, 255, 255, 0.035);
 }
 .pa-app {
-  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  min-width: 0; overflow: hidden; white-space: nowrap;
   font-size: 12.5px; font-family: var(--ti-font-mono);
   display: flex; align-items: center; gap: 6px;
 }
+.pa-app-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pa-app-noicon { flex-shrink: 0; width: 16px; height: 16px; border-radius: 4px; background: rgba(255, 255, 255, 0.08); }
 .pa-dot { width: 7px; height: 7px; border-radius: 2px; flex-shrink: 0; }
 .pa-bar { height: 6px; border-radius: 2px; background: rgba(0, 0, 0, 0.45); box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.6); overflow: hidden; }
 .pa-bar > span { display: block; height: 100%; border-radius: 2px; background: #A8A39C; }

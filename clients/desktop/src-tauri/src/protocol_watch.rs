@@ -3,6 +3,7 @@
 //   · 启动时接着上次没结束的局（软件被关掉 / 崩了，重新打开照样锁着）；定好的时间已过就记成到点结束
 //   · 进行中：每 0.5 秒看一眼前台窗口，不在白名单就最小化、记一条拦截、发通知（同一应用 10 秒内只算一次）
 //   · 定时局到点自动结束，通知前端（protocol:session-changed）
+//   · 盖屏的局（监督规则的锁屏强度）：每一轮顺带让锁屏让开或盖回来（lock_screen.rs）
 //   网站那一半由 Chrome 扩展执行：开局 / 结束时把规则交给 focus_lock，快照会推给扩展
 // ══════════════════════════════════════════════
 
@@ -14,6 +15,7 @@ use tauri::{AppHandle, Emitter};
 
 use crate::db::Database;
 use crate::focus_lock::{self, ProtocolRules};
+use crate::lock_screen;
 use crate::protocol::{parse_time, to_unix_ms, LockMode, ProtocolSession};
 
 /// 前端据此刷新协议页（开局 / 结束 / 申请结束 / 到点）
@@ -36,6 +38,7 @@ fn rules_for_lock(session: &ProtocolSession) -> ProtocolRules {
         block,
         apps: rules(&session.rules.apps),
         sites: rules(&session.rules.sites),
+        cover: session.rules.cover,
         planned_end_ms: session
             .planned_end_at
             .as_deref()
@@ -115,6 +118,7 @@ pub fn spawn_protocol_watcher(db: Arc<Database>, app: Arc<AppHandle>) {
         loop {
             let Some(rules) = focus_lock::protocol_rules() else {
                 last_hit.clear();
+                lock_screen::tick(app.as_ref(), None);
                 tokio::time::sleep(IDLE_TICK).await;
                 continue;
             };
@@ -141,6 +145,8 @@ pub fn spawn_protocol_watcher(db: Arc<Database>, app: Arc<AppHandle>) {
                     notify(app.as_ref(), "协议 · 已拦下", &body);
                 }
             }
+            // 锁屏：用白名单里的应用时让开，别的时候盖回来（这一局不盖屏就收掉）
+            lock_screen::tick(app.as_ref(), Some(&rules));
             tokio::time::sleep(ENFORCE_TICK).await;
         }
     });

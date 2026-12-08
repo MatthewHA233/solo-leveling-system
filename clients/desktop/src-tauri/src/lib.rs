@@ -28,6 +28,8 @@ mod protocol_watch;
 mod protocols_api;
 mod watch_rules;
 mod watch_schedule;
+mod watch_usage;
+mod lock_screen;
 mod sync_discovery;
 mod sync_engine;
 mod chat_audio;
@@ -109,7 +111,7 @@ fn dev_browser_args() -> Option<String> {
     ))
 }
 
-fn with_dev_browser_args<'a, R: tauri::Runtime, M: tauri::Manager<R>>(
+pub(crate) fn with_dev_browser_args<'a, R: tauri::Runtime, M: tauri::Manager<R>>(
     builder: tauri::WebviewWindowBuilder<'a, R, M>,
 ) -> tauri::WebviewWindowBuilder<'a, R, M> {
     match dev_browser_args() {
@@ -1950,6 +1952,8 @@ pub fn run() {
                 // 协议志的锁：接着上次没结束的局 + 前台窗口白名单执行 + 定时局到点结束
                 protocol_watch::spawn_protocol_watcher(db_clone.clone(), app_handle_for_api.clone());
                 watch_schedule::spawn_rule_scheduler(db_clone.clone(), app_handle_for_api.clone());
+                // 监督规则里带次数 / 时长限制的条目：看前台计时计次；轻度规则只提醒
+                watch_usage::spawn_usage_sampler(app_handle_for_api.clone());
                 // 灰色地带的 AI 判断（决策模型，模型库绑定）：独立循环，网络慢也不耽误拦截
                 protocol_gray::spawn_gray_judge(db_clone.clone(), app_handle_for_api.clone());
                 tauri::async_runtime::spawn(async move {

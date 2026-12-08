@@ -3034,8 +3034,9 @@ export default function App() {
       })()
 
       // ── 想法沉淀（后台，不阻塞回复）──
-      //   绑定了语境卡（展开转录的那张）→ 锚定到语境卡 + 生成绑定语境的想法卡
+      //   绑定了语境卡（展开转录的那张）→ 想法卡关联到那个视频的语境页，触发它的那段原文放在卡片最上面
       //   没绑定（日常聊天）→ 生成独立想法卡
+      //   都进笔记的想法卡片（后端把旧的记卡入口转过去）；2026-12-09 起不再往洪流域的旧视频卡上建高亮绑定
       if (text.trim() && !turn.notices) {
         const speech = text.trim()
         const active = activeContextRef.current
@@ -3062,31 +3063,12 @@ export default function App() {
             // 锚定器判"与语境无关/不值得"返回 null → 回落独立沉淀，想法不能丢
             const r = target ? await anchorToContext(target.text, speech) : null
             if (target && r) {
-              // 想法卡（绑定语境来源：完整标题入标签，cardId 入 source_card_id 供点击跳转）
-              const thoughtId = await addContextCard(r.thought, `语境·${target.title}`, undefined, target.cardId)
-              // 语境卡上定位 AI 复制的原文片段 → 建锚点（高亮在转录上）。
-              // 模型复制常悄悄改标点/空白，用归一化模糊定位代替裸 indexOf；
-              // selected_text 取原文切片（位置坐标是原文的，不能存模型副本）。
-              // source_card_id 指向想法卡：删想法卡时语境卡上这条同源绑定一起级联清掉
-              let highlighted = false
-              if (r.segment) {
-                const span = locateSegment(target.text, r.segment)
-                if (span) {
-                  await addBinding({
-                    card_id: target.cardId,
-                    start_pos: span.start,
-                    end_pos: span.end,
-                    selected_text: target.text.slice(span.start, span.end),
-                    user_speech: r.thought,
-                    anchors: r.anchors,
-                    source_card_id: thoughtId,
-                  })
-                  highlighted = true
-                } else {
-                  console.warn('[Anchor] 原文片段定位失败，语境卡上不建高亮（想法卡照常）。模型给的片段：', r.segment.slice(0, 120))
-                }
-              }
-              // 想法卡本身也挂锚点（标签）
+              // 触发这个想法的那段原文：模型复制常悄悄改标点/空白，能在原文里定位到就用原文的字
+              const span = r.segment ? locateSegment(target.text, r.segment) : null
+              const quote = span ? target.text.slice(span.start, span.end) : (r.segment ?? '')
+              // target.cardId 是视频的 BV 号：后端拿它关联到那个视频的语境页
+              const thoughtId = await addContextCard(r.thought, `语境·${target.title}`, undefined, target.cardId, quote || undefined)
+              // 锚点句挂到卡片上游离着，主人整理时再归到锚点底下
               await addBinding({
                 card_id: thoughtId,
                 start_pos: 0,
@@ -3099,7 +3081,7 @@ export default function App() {
               const kw = r.anchors.map((a) => a.keyword).join('、')
               setChatMessages((prev) => [...prev, {
                 id: crypto.randomUUID(), role: 'system' as const,
-                content: `📍 已锚定到语境${highlighted ? '并高亮原文' : ''}：${r.thought.slice(0, 22)}${r.thought.length > 22 ? '…' : ''}${kw ? `（锚点：${kw}）` : ''}`,
+                content: `📍 已记成想法卡，关联《${target.title}》：${r.thought.slice(0, 22)}${r.thought.length > 22 ? '…' : ''}${kw ? `（锚点：${kw}）` : ''}`,
                 timestamp: new Date().toISOString(),
               }])
             } else {

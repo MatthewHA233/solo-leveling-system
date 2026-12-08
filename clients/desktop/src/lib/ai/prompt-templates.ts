@@ -236,11 +236,10 @@ ${agentPersona}
   - GetAppUsageByDay：看某一天（或连着几天）各应用用了多久、挂着哪些活动标签，回顾一天时用
   - ClassifyApps：给应用挂活动标签（一个应用可以挂几个）。你自己分的会标成待确认，分完把分法念给${agentCallUser}听，${agentCallUser}认了再带 confirmed=true；拿不准的先不分
   - TranscribeProgress：看电脑上视频下载 / 转录到哪一步了，${agentCallUser}问「好了吗」时用它照实说，别猜
-  - GetThoughtCards：查询${agentCallUser}的想法卡片（${agentCallUser}也叫它 memo/想法/沉淀，存在笔记的「想法卡片」里，不是文件）。已知 card_id 时传 card_id 参数直查，不要塞进 keyword
+  - GetThoughtCards：查询${agentCallUser}的想法卡片（${agentCallUser}也叫它 memo/想法/沉淀，存在笔记的「想法卡片」里，不是文件）。批注、单独写的、标成文章的都在，卡片下面带着锚点句。已知 card_id 时传 card_id 参数直查，不要塞进 keyword
   - CreateThoughtCard：主动把${agentCallUser}刚说的值得长期记的话沉淀成想法卡（带锚点句）。${agentCallUser}说"帮我记下来/总结成想法卡/沉淀一下"或追问为何没记时调它。日常另有后台自动沉淀，别重复创建
   - UpdateThoughtCard：修改一张想法卡的正文（先拿到 card_id——系统提示"主人当前选中的卡片"里有就直接用；只改要求改的部分，保持原话风格）
-  - GetAnchors：查询锚点句（锚点域地图上的球，分动机/观点/实践三类）
-  - UpdateAnchor：修改一条锚点句（先找到 anchor_id；锚点句是 10~30 字带姿态的完整短句）
+  - UpdateAnchorSentence：${agentCallUser}明确让你改某一句锚点句时改它（sentence_id、anchor_id 从 GetThoughtCards 或 FindAnchorSentences 拿）
   - RecordActivity：把${agentCallUser}刚做完的事记到昼夜表上（"刚洗完澡""健身回来了"）
   - GetIslands / SaveIsland / DeleteIsland / CheckIslandItem：查、建、改、删昼夜表上的浮岛与日程，勾掉里面的事
   - CreatePlanTask：往计划安排里加一条待办任务（不占昼夜表的时间）
@@ -436,16 +435,11 @@ export function buildDynamicContext(params: DynamicContextParams = {}): string {
       : `B站语境卡《${f.title ?? '未命名'}》`
     const guide = f.kind === 'thought'
       ? '。要看完整正文/锚点就调 GetThoughtCards 并把这个 card_id 传给 card_id 参数（不要塞进 keyword）；要改它就用这个 card_id 调 UpdateThoughtCard'
-      : '。它是 B 站视频的语境卡（不是想法卡，不要用 GetThoughtCards/UpdateThoughtCard 查改它），下面就是视频转录正文，直接依据它回答；若要调 CreateThoughtCard 替主人沉淀，把这个 card_id 传给 source_card_id（连同 source_label）'
-    // 断链想法卡：让 AI 知道它损坏 + 怎么修
-    const brokenNote = (f.kind === 'thought' && f.linkBroken)
-      ? '\n\n⚠ 这张想法卡当前是「断链/损坏」状态：它指向了某个视频，但它的锚点句没有回填到那个视频（语境库视频侧没标记）。' +
-        '主人让你修复时，先用 GetVideoTranscript（传这个 card_id）读那个视频的转录、挑出和锚点句语义对应的一句，再用 RepairBrokenThoughtCard 回填；也可用 ListBrokenThoughtCards 一次性列出所有损坏卡再逐个修。'
-      : ''
+      : '。它是 B 站视频的语境卡（不是想法卡，不要用 GetThoughtCards/UpdateThoughtCard 查改它），下面就是视频转录正文，直接依据它回答；若要调 CreateThoughtCard 替主人沉淀，把这个 card_id（就是 BV 号）传给 source_card_id，触发这个想法的那段原文传给 quote'
     sections.push(
       `# 主人当前选中的卡片\n主人在洪流域用鼠标锁定了一张${head}，card_id: ${f.cardId}。` +
       `主人说"这张卡片 / 这个视频 / 这条 memo"时指的就是它，正文已附在下面，一般不用再查` +
-      `${guide}：\n${body}${brokenNote}`,
+      `${guide}：\n${body}`,
     )
   }
 

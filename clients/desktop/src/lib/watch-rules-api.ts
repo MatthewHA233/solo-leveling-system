@@ -29,7 +29,7 @@ export const KIND_META: Readonly<Record<EntryKind, { label: string; placeholder:
 export const STRENGTH_META: Readonly<Record<WatchStrength, { label: string; desc: string }>> = {
   light: { label: '轻度', desc: '只提醒，不拦' },
   normal: { label: '普通', desc: '最快把违规的应用最小化' },
-  lock: { label: '锁屏', desc: '换成关不掉的桌面，只能用 Solevup 和白名单里的' },
+  lock: { label: '锁屏', desc: '盖满屏幕，只能用 Solevup 和白名单里的应用' },
 }
 
 /** 智能弹性 AI 管控：放不放交给判断模型，标准是这句初衷 */
@@ -86,6 +86,8 @@ export interface WatchRule {
   readonly allowPresetId: string | null
   /** 哪些协议的条文在调用它（协议名） */
   readonly usedBy: readonly string[]
+  /** 「每隔几天」从这天数起 */
+  readonly createdAt: string
   readonly updatedAt: string
 }
 
@@ -161,6 +163,7 @@ interface RawRule {
   preset_id: string | null
   allow_preset_id: string | null
   used_by: string[]
+  created_at?: string
   updated_at: string
 }
 
@@ -212,6 +215,7 @@ function mapRule(r: RawRule): WatchRule {
     presetId: r.preset_id,
     allowPresetId: r.allow_preset_id,
     usedBy: r.used_by,
+    createdAt: r.created_at ?? '',
     updatedAt: r.updated_at,
   }
 }

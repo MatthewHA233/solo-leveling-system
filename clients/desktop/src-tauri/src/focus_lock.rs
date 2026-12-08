@@ -87,6 +87,8 @@ pub struct ProtocolRules {
     pub sites: Vec<String>,
     /// 定时局的结束时刻（Unix ms），None = 不限时
     pub planned_end_ms: Option<i64>,
+    /// 盖满屏幕的锁屏（lock_screen.rs）
+    pub cover: bool,
 }
 
 /// 浏览器里当前激活的标签页（扩展在切标签 / 换页 / 切窗口时上报）：协议的灰色网站判断要知道现在开着哪个网址
@@ -648,6 +650,132 @@ pub fn minimize_foreground_app(app: &str) -> bool {
 
 #[cfg(not(windows))]
 pub fn minimize_foreground_app(_app: &str) -> bool {
+    false
+}
+
+// ── 锁屏（lock_screen.rs）要的两样 ──
+
+/// 锁屏盖着的时候，前台是什么
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoverFront {
+    /// 锁屏自己
+    Lock,
+    /// 可以用的：白名单里的应用、Solevup 别的窗口、任务管理器（最后的出口）。带着它最外层的窗口（对话框的主人）
+    Allowed(isize),
+    /// 别的：桌面、任务栏、开始菜单、不在白名单里的
+    Other,
+    /// 读不出来
+    Unknown,
+}
+
+/// lock_windows = 锁屏那几个窗口的句柄（按句柄认：窗口标题会被网页的标题改掉）
+#[cfg(windows)]
+pub fn cover_front(rules: &ProtocolRules, lock_windows: &[isize]) -> CoverFront {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_ROOTOWNER};
+
+    let Some((hwnd, info)) = current_foreground_window() else { return CoverFront::Unknown };
+    if lock_windows.contains(&(hwnd as isize)) {
+        return CoverFront::Lock;
+    }
+    let allowed = info.pid == std::process::id()
+        || info.app == "taskmgr.exe"
+        || (!rules.block && focus_window_matches_rules(&info, &rules.apps));
+    if !allowed {
+        return CoverFront::Other;
+    }
+    let root = unsafe { GetAncestor(hwnd, GA_ROOTOWNER) };
+    CoverFront::Allowed(if root.is_null() { hwnd as isize } else { root as isize })
+}
+
+/// 把锁屏那几个窗口放到 front 正后面：front 浮在锁屏上，别的窗口都被锁屏挡着
+#[cfg(windows)]
+pub fn place_behind(windows: &[isize], front: isize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_NOTOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    };
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+    for &w in windows {
+        unsafe {
+            SetWindowPos(w as _, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+            SetWindowPos(w as _, front as _, 0, 0, 0, 0, flags);
+        }
+    }
+}
+
+/// 锁屏压回最上面（置顶层）
+#[cfg(windows)]
+pub fn raise_topmost(windows: &[isize]) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    };
+    for &w in windows {
+        unsafe {
+            SetWindowPos(w as _, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn place_behind(_windows: &[isize], _front: isize) {}
+
+#[cfg(not(windows))]
+pub fn raise_topmost(_windows: &[isize]) {}
+
+#[cfg(not(windows))]
+pub fn cover_front(_rules: &ProtocolRules, _lock_windows: &[isize]) -> CoverFront {
+    CoverFront::Unknown
+}
+
+/// 把某个应用（exe 名）已经开着的窗口拿到前面来；没有开着的窗口返回 false
+#[cfg(windows)]
+pub fn activate_app_window(exe: &str) -> bool {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindow, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, GW_OWNER, SW_RESTORE,
+    };
+
+    struct Search {
+        exe: String,
+        found: HWND,
+    }
+
+    unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let search = &mut *(lparam as *mut Search);
+        // 只看顶层、看得见、有标题的窗口
+        if IsWindowVisible(hwnd) == 0 || !GetWindow(hwnd, GW_OWNER).is_null() {
+            return 1;
+        }
+        if window_title(hwnd).map_or(true, |t| t.trim().is_empty()) {
+            return 1;
+        }
+        let name = window_pid(hwnd)
+            .and_then(process_path)
+            .and_then(|p| std::path::Path::new(&p).file_name().and_then(|n| n.to_str()).map(str::to_lowercase));
+        if name.as_deref() == Some(search.exe.as_str()) {
+            search.found = hwnd;
+            return 0;
+        }
+        1
+    }
+
+    let mut search = Search { exe: exe.trim().to_lowercase(), found: std::ptr::null_mut() };
+    unsafe {
+        EnumWindows(Some(visit), &mut search as *mut Search as LPARAM);
+    }
+    if search.found.is_null() {
+        return false;
+    }
+    unsafe {
+        if IsIconic(search.found) != 0 {
+            ShowWindow(search.found, SW_RESTORE);
+        }
+        SetForegroundWindow(search.found);
+    }
+    true
+}
+
+#[cfg(not(windows))]
+pub fn activate_app_window(_exe: &str) -> bool {
     false
 }
 

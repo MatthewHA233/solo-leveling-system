@@ -112,10 +112,40 @@
   box-shadow: 0 0 0 1px #080807;
 }
 
-/* ── 「监督规则」一节：制定里一直都在 ── */
+/* ── 「现在」：这份协议在哪一步、今天算不算数、电脑在管什么 ── */
+.pd-now {
+  margin-top: 16px; padding: 10px 14px; border-radius: 7px;
+  background: rgba(0, 0, 0, 0.28); box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.75), 0 1px 0 rgba(255, 255, 255, 0.05);
+  display: flex; flex-direction: column; gap: 5px;
+}
+.pd-now-line { display: flex; align-items: baseline; gap: 12px; font-size: 13px; line-height: 1.55; }
+.pd-now-label { flex-shrink: 0; width: 4.5em; font-size: 12px; color: var(--ti-text-faint); }
+.pd-now-text { flex: 1; min-width: 0; color: var(--ti-text-dim); }
+.pd-now-line[data-tone="live"] .pd-now-text { color: var(--ti-led); font-weight: 700; }
+.pd-now-line[data-tone="warn"] .pd-now-text { color: #F0B25A; }
+.pd-now-line[data-tone="dim"] .pd-now-text { color: var(--ti-text-faint); }
+
+/* ── 制定的四步：每步一个标题和一句说明 ── */
+.pd-step { margin-top: 34px; padding-top: 20px; border-top: 1px solid rgba(0, 0, 0, 0.8); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05); display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 4px; }
+.pd-step + .pd-edit-clauses { margin-top: 12px; }
+/* 「一」下面的来路自己带上下两道线，紧跟标题时去掉上面那道 */
+.pd-step + .pd-sources { margin-top: 10px; border-top: none; box-shadow: 0 1px 0 rgba(255, 255, 255, 0.05); }
+.pd-sources + .pd-step { border-top: none; box-shadow: none; }
+.pd-rule-missing { color: #F0B25A; }
+
+/* 条文后面三选一：谁来管 */
+.pc-tool-pick { flex-shrink: 0; display: inline-flex; gap: 2px; padding: 2px; border-radius: 6px; background: var(--ti-well); box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.9), 0 1px 0 rgba(255, 255, 255, 0.06); }
+.pc-tool-opt {
+  height: 24px; padding: 0 9px; border: none; border-radius: 4px; background: transparent; cursor: pointer;
+  font: inherit; font-size: 12px; color: var(--ti-text-faint);
+}
+.pc-tool-opt:hover { color: var(--ti-text); }
+.pc-tool-opt[aria-checked="true"] { color: #140A04; font-weight: 800; background: linear-gradient(180deg, rgba(255, 255, 255, 0.38), rgba(255, 255, 255, 0) 65%), var(--ti-led); box-shadow: 0 0 0 1px #080807; }
+
+/* ── 「三、电子设备怎么管」：制定里一直都在 ── */
 .pd-shelf { margin-top: 34px; padding-top: 20px; border-top: 1px solid rgba(0, 0, 0, 0.8); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05); }
 .pd-shelf-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 12px; }
-.pd-shelf-title { margin: 0; font-size: 19px; font-weight: 900; font-style: italic; }
+.pd-shelf-title { margin: 0; flex-shrink: 0; white-space: nowrap; font-size: 19px; font-weight: 900; font-style: italic; }
 
 .pc-add {
   align-self: flex-start;

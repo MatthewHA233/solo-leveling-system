@@ -578,6 +578,11 @@ export async function fetchThoughts(opts: { before?: string; limit?: number } = 
   }))
 }
 
+/** 改一句还游离着（还没归到锚点底下）的锚点句；已经归了锚点的要去锚点页里改，后端会报错 */
+export async function updateLooseSentence(id: string, patch: { text?: string; category?: string }): Promise<void> {
+  await call<null>(`${NOTES}/loose-sentences/${encodeURIComponent(id)}`, jsonInit('PATCH', patch))
+}
+
 /** 单独写一张想法卡片（未关联语境） */
 export async function createThought(text: string): Promise<NotePageMeta> {
   return mapMeta(await call<RawMeta>(`${NOTES}/thoughts`, jsonInit('POST', { text })))

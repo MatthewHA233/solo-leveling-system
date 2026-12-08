@@ -1086,6 +1086,112 @@ fn extract_app_icon_bmp(exe_path: &str) -> Option<Vec<u8>> {
     result
 }
 
+/// 从程序文件里取指定大小的图标（锁屏上的大图标用；感知层存的那份只有 32 像素）。
+/// 程序里有大图就用大图，没有的由系统放大。出来的是去掉预乘的 PNG，边上不会发黑
+pub fn app_icon_png(exe_path: &str, size: i32) -> Option<Vec<u8>> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, DrawIconEx, PrivateExtractIconsW, DI_NORMAL, HICON};
+
+    let wide = to_wide(exe_path);
+    let mut icon: HICON = std::ptr::null_mut();
+    let mut id = 0u32;
+    let n = unsafe { PrivateExtractIconsW(wide.as_ptr(), 0, size, size, &mut icon, &mut id, 1, 0) };
+    if n == 0 || n == u32::MAX || icon.is_null() {
+        return None;
+    }
+    let pixels = render_to_bgra(size, size, |hdc| unsafe {
+        DrawIconEx(hdc, 0, 0, icon, size, size, 0, std::ptr::null_mut(), DI_NORMAL) != 0
+    });
+    unsafe {
+        DestroyIcon(icon);
+    }
+    let mut px = pixels.ok()?;
+    if px.is_empty() {
+        return None;
+    }
+    unpremultiply_bgra(&mut px);
+    for p in px.chunks_exact_mut(4) {
+        p.swap(0, 2); // BGRA → RGBA
+    }
+    let img = RgbaImage::from_raw(size as u32, size as u32, px)?;
+    let mut out = Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(img).write_to(&mut out, ImageOutputFormat::Png).ok()?;
+    Some(out.into_inner())
+}
+
+/// DrawIconEx 画在透明底上出来的颜色是乘过透明度的；网页按没乘过的显示，边上就发黑。
+/// 这里除回去。整张透明度都是 0 的（老式没有透明通道的图标）当成不透明
+fn unpremultiply_bgra(px: &mut [u8]) {
+    if px.chunks_exact(4).all(|p| p[3] == 0) {
+        for p in px.chunks_exact_mut(4) {
+            p[3] = 255;
+        }
+        return;
+    }
+    for p in px.chunks_exact_mut(4) {
+        let a = p[3] as u32;
+        if a == 0 || a == 255 {
+            continue;
+        }
+        for c in &mut p[..3] {
+            *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
+        }
+    }
+}
+
+/// 程序文件里写的正式名称（版本信息的 FileDescription，比如「Google Chrome」）；读不到返回 None
+pub fn exe_description(exe_path: &str) -> Option<String> {
+    use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+
+    let wide = to_wide(exe_path);
+    let mut handle = 0u32;
+    let size = unsafe { GetFileVersionInfoSizeW(wide.as_ptr(), &mut handle) };
+    if size == 0 {
+        return None;
+    }
+    let mut block = vec![0u8; size as usize];
+    if unsafe { GetFileVersionInfoW(wide.as_ptr(), 0, size, block.as_mut_ptr() as *mut c_void) } == 0 {
+        return None;
+    }
+    let query = |sub: &str| -> Option<(*const u8, u32)> {
+        let sub = to_wide(sub);
+        let mut ptr: *mut c_void = std::ptr::null_mut();
+        let mut len = 0u32;
+        let ok = unsafe { VerQueryValueW(block.as_ptr() as *const c_void, sub.as_ptr(), &mut ptr, &mut len) };
+        (ok != 0 && !ptr.is_null() && len > 0).then_some((ptr as *const u8, len))
+    };
+    // 先按文件自己声明的语言找，再试英文和中文
+    let mut langs = Vec::new();
+    if let Some((ptr, len)) = query(r"\VarFileInfo\Translation") {
+        let pairs = unsafe { std::slice::from_raw_parts(ptr as *const u16, (len / 2) as usize) };
+        for pair in pairs.chunks_exact(2) {
+            langs.push(format!("{:04x}{:04x}", pair[0], pair[1]));
+        }
+    }
+    langs.extend(["040904b0", "080404b0", "040904e4"].map(String::from));
+    for lang in langs {
+        if let Some((ptr, len)) = query(&format!(r"\StringFileInfo\{lang}\FileDescription")) {
+            let text = unsafe { std::slice::from_raw_parts(ptr as *const u16, len as usize) };
+            let name = String::from_utf16_lossy(text).trim_end_matches(char::from(0)).trim().to_string();
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+    }
+    None
+}
+
+/// 感知层存的小图标（32 位 BMP，颜色乘过透明度）发给网页前除回去
+pub fn straight_alpha_bmp(mut bytes: Vec<u8>) -> Vec<u8> {
+    let read_u32 = |b: &[u8], at: usize| b.get(at..at + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]));
+    let bpp = bytes.get(28..30).map(|s| u16::from_le_bytes([s[0], s[1]]));
+    let (Some(offset), Some(32)) = (read_u32(&bytes, 10), bpp) else { return bytes };
+    if let Some(px) = bytes.get_mut(offset as usize..) {
+        let whole = px.len() / 4 * 4;
+        unpremultiply_bgra(&mut px[..whole]);
+    }
+    bytes
+}
+
 /// layered = 带上分层窗口（CAPTUREBLT：慢一些，而且会把悬浮在上面的透明窗也截进去）
 fn capture_region_bgra(x: i32, y: i32, width: i32, height: i32, layered: bool) -> Result<Vec<u8>, String> {
     render_to_bgra(width, height, |hdc| {

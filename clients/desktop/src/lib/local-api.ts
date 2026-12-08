@@ -917,11 +917,12 @@ export async function fetchContextFeed(): Promise<ContextFeedItem[]> {
   return json.data
 }
 
-export async function addContextCard(text: string, sourceLabel?: string, createdAt?: string, sourceCardId?: string): Promise<string> {
+/** quote = 这张卡是听哪段原文想到的（后端放成卡片最上面的引用块）；sourceCardId 是视频时就是 BV 号 */
+export async function addContextCard(text: string, sourceLabel?: string, createdAt?: string, sourceCardId?: string, quote?: string): Promise<string> {
   const res = await fetch(`${API_BASE}/api/context/cards`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, source_label: sourceLabel ?? null, source_card_id: sourceCardId ?? null, created_at: createdAt ?? null }),
+    body: JSON.stringify({ text, source_label: sourceLabel ?? null, source_card_id: sourceCardId ?? null, created_at: createdAt ?? null, quote: quote ?? null }),
   })
   const json: ApiResponse<string> = await res.json()
   if (!json.success || !json.data) throw new Error(json.error || '添加语境卡失败')

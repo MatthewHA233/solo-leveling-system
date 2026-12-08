@@ -1,16 +1,19 @@
 // 监督规则 ·「管哪些」：一套名单里的条目（应用分类 / 应用 / 网站），直接摆在规则里改。
 //   条目是一块块小牌：点一块，下面展开它的限制；最后一块「＋」打开挑选面板。
-//   挑选面板：从活动标签（分类）和最近用过的应用里勾，不用打字；要加没出现过的应用或网站，在搜索框里写出来再点那一行。
+//   挑选面板：从应用分类和最近用过的应用里勾，不用打字；要加没出现过的应用或网站，在搜索框里写出来再点那一行。
+//   应用分类 = 协议志「应用」页里给应用挂的活动标签，管的是挂了它的那几个应用；没有应用挂上的标签不列（放进来什么也管不到）。
 //   一样限制都不定：黑名单里就是禁止，白名单里就是随便用。
 
 import { useEffect, useMemo, useState } from 'react'
 import { Check, Plus, X } from 'lucide-react'
 import type { ActivityPalette } from '../../../types'
 import { fetchAppUsage, type AppUsage } from '../../../lib/protocol-api'
+import { fetchAppTags } from '../../../lib/app-tags-api'
 import {
   hasLimits, limitsText, NO_LIMITS, type EntryKind, type EntryLimits, type PresetEntry, type PresetMode,
 } from '../../../lib/watch-rules-api'
 import LimitsForm from './LimitsForm'
+import AppIcon from '../../AppIcon'
 
 const USAGE_DAYS = 7
 const APPS_SHOWN = 30
@@ -26,12 +29,32 @@ function usageText(seconds: number): string {
   return `${Math.floor(minutes / MINUTES_PER_HOUR)} 时 ${minutes % MINUTES_PER_HOUR} 分`
 }
 
+/** 标签 id → 挂了它的应用 */
+function appsByTag(links: readonly { app: string; tagIds: readonly number[] }[]): ReadonlyMap<number, readonly string[]> {
+  const out = new Map<number, string[]>()
+  for (const l of links) for (const id of l.tagIds) out.set(id, [...(out.get(id) ?? []), l.app])
+  return out
+}
+
+/** 「chrome.exe」「chrome.exe 等 3 个应用」 */
+function appsText(apps: readonly string[]): string {
+  return apps.length > 1 ? `${apps[0]} 等 ${apps.length} 个应用` : apps[0] ?? ''
+}
+
 /** 看起来像域名（有点、没有空格、不以 .exe 结尾） */
 function looksLikeSite(text: string): boolean {
   return /^[^\s/]+\.[^\s]+$/.test(text) && !/\.exe$/i.test(text)
 }
 
 const KIND_MARK: Readonly<Record<EntryKind, string>> = { tag: '类', app: '应', site: '网' }
+
+const MARK_SIZE = 24
+
+/** 条目前面的标记：应用用它自己的图标，取不到、或是分类和网站，用写着字的小牌 */
+function Mark({ kind, target }: { kind: EntryKind; target: string }) {
+  const plate = <span className="wr-mark" data-kind={kind}>{KIND_MARK[kind]}</span>
+  return kind === 'app' ? <AppIcon app={target} size={MARK_SIZE} fallback={plate} className="wr-mark-icon" /> : plate
+}
 
 interface Candidate {
   readonly kind: EntryKind
@@ -50,12 +73,14 @@ export default function EntryBoard({ entries, mode, palette, onChange }: {
   const [picking, setPicking] = useState(false)
   const [query, setQuery] = useState('')
   const [usage, setUsage] = useState<readonly AppUsage[]>([])
+  const [tagApps, setTagApps] = useState<ReadonlyMap<number, readonly string[]>>(new Map())
 
-  // 打开挑选面板时才去拿最近用过的应用；拿不到就只有分类可勾
+  // 打开挑选面板时才去拿最近用过的应用和应用分类；拿不到的那样就不列
   useEffect(() => {
     if (!picking) return
     let alive = true
     fetchAppUsage(USAGE_DAYS).then((list) => { if (alive) setUsage(list) }).catch(() => { /* 只列分类 */ })
+    fetchAppTags().then((links) => { if (alive) setTagApps(appsByTag(links)) }).catch(() => { /* 不列分类 */ })
     return () => { alive = false }
   }, [picking])
 
@@ -72,7 +97,9 @@ export default function EntryBoard({ entries, mode, palette, onChange }: {
 
   const q = query.trim().toLowerCase()
   const candidates: Candidate[] = [
-    ...palette.tags.map((t) => ({ kind: 'tag' as const, target: String(t.id), label: t.fullPath, note: '分类' })),
+    ...palette.tags
+      .filter((t) => (tagApps.get(t.id)?.length ?? 0) > 0)
+      .map((t) => ({ kind: 'tag' as const, target: String(t.id), label: t.fullPath, note: appsText(tagApps.get(t.id) ?? []) })),
     ...usage.slice(0, APPS_SHOWN).map((u) => ({ kind: 'app' as const, target: u.app, label: u.app, note: `近 ${USAGE_DAYS} 天 ${usageText(u.seconds)}` })),
   ].filter((c) => !q || c.label.toLowerCase().includes(q))
   // 搜的东西列表里没有：让主人把它当应用或网站加进来
@@ -90,7 +117,7 @@ export default function EntryBoard({ entries, mode, palette, onChange }: {
           return (
             <div key={key} className="wr-tile" data-open={openKey === key ? '1' : undefined}>
               <button type="button" className="wr-tile-main" onClick={() => setOpenKey(openKey === key ? null : key)} aria-expanded={openKey === key}>
-                <span className="wr-mark" data-kind={e.kind}>{KIND_MARK[e.kind]}</span>
+                <Mark kind={e.kind} target={e.target} />
                 <span className="wr-tile-body">
                   <span className="wr-tile-name">{label(e)}</span>
                   <span className="wr-tile-limit" data-set={hasLimits(e.limits) ? '1' : undefined}>{limitsText(e.limits, mode)}</span>
@@ -121,8 +148,11 @@ export default function EntryBoard({ entries, mode, palette, onChange }: {
             placeholder="搜分类和应用；没出现过的应用或网站，写出来再点下面那一行"
             aria-label="搜分类和应用"
             onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Escape') setPicking(false) }}
+            onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); setPicking(false) } }}
           />
+          {tagApps.size === 0 && (
+            <div className="pl-hint" style={{ padding: '6px 2px' }}>还没有给应用分过类。在「应用」页给应用挂上活动标签，这里就能按类一起管。</div>
+          )}
           <div className="wr-picks">
             {canAddTyped && (
               <button type="button" className="wr-pick" onClick={() => { toggle(typedKind, typed); setQuery('') }}>
@@ -136,7 +166,7 @@ export default function EntryBoard({ entries, mode, palette, onChange }: {
               return (
                 <button key={entryKey(c.kind, c.target)} type="button" className="wr-pick" aria-pressed={on} onClick={() => toggle(c.kind, c.target)}>
                   <span className="wr-check" data-on={on ? '1' : undefined}>{on && <Check size={11} strokeWidth={3} />}</span>
-                  <span className="wr-mark" data-kind={c.kind}>{KIND_MARK[c.kind]}</span>
+                  <Mark kind={c.kind} target={c.target} />
                   <span className="wr-pick-name">{c.label}</span>
                   <span className="wr-pick-note">{c.note}</span>
                 </button>

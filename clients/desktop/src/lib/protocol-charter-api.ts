@@ -228,7 +228,7 @@ export function recurText(r: CharterRecur): string {
   if (r.everyDays !== null) parts.push(r.everyDays === 2 ? '每隔一天' : `每 ${r.everyDays} 天一次`)
   if (r.monthDays.length > 0) parts.push(`每月 ${r.monthDays.join('、')} 号`)
   if (r.perWeek !== null) parts.push(`一周 ${r.perWeek} 次（哪几天当天商量）`)
-  return parts.length > 0 ? parts.join('，') : '没设循环'
+  return parts.length > 0 ? parts.join('，') : '每天（没设循环）'
 }
 
 export function termText(view: Pick<CharterView, 'charter' | 'endsOn'>): string {

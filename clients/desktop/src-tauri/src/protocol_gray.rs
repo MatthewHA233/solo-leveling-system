@@ -34,7 +34,7 @@ const SHOT_QUALITY: u8 = 80;
 const WARN_AT: u32 = 2;
 const SQUEEZE_AT: u32 = 4;
 /// 扩展上报的标签页只在前台是这些浏览器时才有意义
-const BROWSERS: &[&str] = &["chrome.exe", "msedge.exe"];
+pub(crate) const BROWSERS: &[&str] = &["chrome.exe", "msedge.exe"];
 
 /// 现在前台的灰色内容
 struct GrayTarget {
@@ -60,7 +60,7 @@ impl GrayTarget {
 // ── 规则匹配（和专注锁 / 扩展同一套写法）──
 
 /// 应用规则：exe 名 / 路径（比文件名）/ title:关键词 / window|exe|标题
-fn app_matches(rule: &str, app: &str, title: &str) -> bool {
+pub(crate) fn app_matches(rule: &str, app: &str, title: &str) -> bool {
     let rule = rule.trim().replace('/', "\\").to_lowercase();
     let title = title.to_lowercase();
     if let Some(rest) = rule.strip_prefix("window|") {
@@ -96,7 +96,7 @@ fn glob(pattern: &str, text: &str) -> bool {
 }
 
 /// 网站规则：裸域名匹配自己和子域；带路径或 * 的按 host+路径 通配
-fn site_matches(rule: &str, host: &str, host_path: &str) -> bool {
+pub(crate) fn site_matches(rule: &str, host: &str, host_path: &str) -> bool {
     let lowered = rule.trim().to_lowercase();
     let without_scheme = lowered.split_once("://").map_or(lowered.as_str(), |(_, r)| r);
     let pattern = without_scheme.trim_end_matches('/');

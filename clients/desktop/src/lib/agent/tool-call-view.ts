@@ -52,6 +52,7 @@ const TOOL_LABELS: Record<string, string> = {
   SaveProtocol: '立协议 / 改章程',
   GetAnchors: '查锚点句',
   UpdateAnchor: '修改锚点句',
+  UpdateAnchorSentence: '修改锚点句',
   Read: '读文件',
   Write: '写文件',
   Edit: '编辑文件',

@@ -14,10 +14,13 @@ import App from './App.tsx'
 import CameraWindow from './components/CameraWindow.tsx'
 import FairyWindow from './components/FairyWindow.tsx'
 import DebugPrepWindow from './components/DebugPrepWindow.tsx'
+import LockScreenWindow from './components/LockScreenWindow.tsx'
 
 const isCameraWindow    = window.location.hash === '#camera'
 const isFairyWindow     = window.location.hash === '#fairy'
 const isDebugPrepWindow = window.location.hash === '#debug-prep'
+// 协议志的锁屏（后端 lock_screen.rs 在每块屏上开一个）
+const isLockWindow      = window.location.hash === '#lockscreen'
 
 // Fairy 窗口：React 渲染前同步清除背景，防止 index.css 的暗色 body 背景闪出矩形
 if (isFairyWindow) {
@@ -26,7 +29,7 @@ if (isFairyWindow) {
 }
 
 // Windows 主窗口：无系统标题栏 + 窗口底透明（lib.rs），由 .frameless 把机体四角挖空（styles/topbar.css）
-if (!isFairyWindow && !isCameraWindow && !isDebugPrepWindow && navigator.userAgent.includes('Windows')) {
+if (!isFairyWindow && !isCameraWindow && !isDebugPrepWindow && !isLockWindow && navigator.userAgent.includes('Windows')) {
   document.documentElement.classList.add('frameless')
 }
 
@@ -39,7 +42,9 @@ window.addEventListener('contextmenu', (e) => {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    {isFairyWindow
+    {isLockWindow
+      ? <LockScreenWindow />
+      : isFairyWindow
       ? <FairyWindow />
       : isCameraWindow
         ? <CameraWindow />

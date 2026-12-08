@@ -332,7 +332,16 @@ async fn get_perception_app_icon(
     Query(query): Query<AppIconQuery>,
 ) -> Response {
     let name = query.name.clone();
+    // 要大图（锁屏）：从程序文件里现取，记在内存里
+    #[cfg(windows)]
+    if let Some(size) = query.size.filter(|s| *s > 32) {
+        if let Some(png) = large_app_icon(&state, &name, size.clamp(48, 256)).await {
+            return ([(axum::http::header::CONTENT_TYPE, "image/png")], png).into_response();
+        }
+    }
     if let Some(bytes) = state.db.get_perception_app_icon_png(&name).await.ok().flatten() {
+        #[cfg(windows)]
+        let bytes = crate::perception::straight_alpha_bmp(bytes);
         return ([(axum::http::header::CONTENT_TYPE, "image/bmp")], bytes).into_response();
     }
 
@@ -342,6 +351,28 @@ async fn get_perception_app_icon(
 #[derive(Deserialize)]
 struct AppIconQuery {
     name: String,
+    /// 要多大的图标（像素）。不给或 ≤ 32 用感知层存的那份
+    size: Option<i32>,
+}
+
+/// 大图标：（应用, 大小）→ PNG；取不到的也记下，不反复去读程序文件
+#[cfg(windows)]
+static LARGE_ICONS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(String, i32), Option<Vec<u8>>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+#[cfg(windows)]
+async fn large_app_icon(state: &ApiState, name: &str, size: i32) -> Option<Vec<u8>> {
+    let key = (name.to_lowercase(), size);
+    if let Some(hit) = LARGE_ICONS.lock().ok()?.get(&key) {
+        return hit.clone();
+    }
+    let path = state.db.app_exe_path(name).await.ok().flatten();
+    let png = match path {
+        Some(p) => tokio::task::spawn_blocking(move || crate::perception::app_icon_png(&p, size)).await.ok().flatten(),
+        None => None,
+    };
+    LARGE_ICONS.lock().ok()?.insert(key, png.clone());
+    png
 }
 
 /// GET /api/perception/spans?date=2026-04-04
@@ -1811,6 +1842,8 @@ struct AddContextCardBody {
     source_label: Option<String>,
     source_card_id: Option<String>, // 来源语境卡 id（语境标签点击跳转用）
     created_at: Option<String>,  // 迁移老想法卡时传入以保留原始时间
+    /// 这张卡是听哪段原文想到的（视频转录里的一句等），放成卡片最上面的引用块；旧版本不带
+    quote: Option<String>,
 }
 
 async fn add_context_card(
@@ -1819,7 +1852,7 @@ async fn add_context_card(
 ) -> Json<ApiResponse<String>> {
     // 新记的想法卡片直接进笔记（旧表不再进新卡）。带 created_at 的是老的迁移脚本，照旧走旧表
     if body.created_at.is_none() {
-        return match s.db.notes_fairy_thought(&body.text, body.source_card_id.as_deref()).await {
+        return match s.db.notes_fairy_thought(&body.text, body.source_card_id.as_deref(), body.quote.as_deref()).await {
             Ok(id) => {
                 let _ = s.app_handle.emit("notes:index-changed", ());
                 Json(ApiResponse::ok(id))
@@ -1958,9 +1991,14 @@ async fn update_context_card(
         return Json(ApiResponse::error("正文不能为空"));
     }
     if s.db.notes_is_thought_page(&id).await {
+        // 最上面的引用块（这张卡是听哪段原文想到的）留着，只换下面的话
+        let (content, content_text) = match s.db.notes_thought_rewrite(&id, &text).await {
+            Ok(v) => v,
+            Err(e) => return Json(ApiResponse::error(&e)),
+        };
         let req = crate::notes::UpdateNotePageRequest {
-            content: Some(crate::notes::text_to_blocks(&text)),
-            content_text: Some(text),
+            content: Some(content),
+            content_text: Some(content_text),
             ..Default::default()
         };
         return match s.db.notes_update_page(&id, req).await {
