@@ -12,7 +12,7 @@ import {
   FEATURE_LABEL,
   FEATURE_SPECS,
   ensureModelCatalog,
-  pullAnthropicModels,
+  pullCatalogModels,
   refreshModelCatalog,
   type ModelCategory,
   type ModelDef,
@@ -192,8 +192,8 @@ export default function ModelCenter({ visible, config, onClose, onSaveConfig }: 
     setErr(null)
     setPullingClaude(true)
     try {
-      const count = await pullAnthropicModels()
-      flashSaved(`Claude 模型已更新，共 ${count} 个`)
+      const count = await pullCatalogModels()
+      flashSaved(`Claude / Gemini 模型已更新，共 ${count} 个`)
       await loadBase()
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e))

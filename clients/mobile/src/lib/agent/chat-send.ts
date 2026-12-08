@@ -15,6 +15,7 @@
 // ══════════════════════════════════════════════
 
 import { isAnthropicModel, usesTurnReminder } from '../llm/anthropic-stream'
+import { isGeminiModel } from '../llm/gemini-stream'
 import type { ApiRequestSnapshot, ModelCallLog } from '../llm/api'
 import { contextBudget, roughTokens, turnReminderText, withSystemReminder } from '../llm/context-window'
 import { runQueryLoop } from '../llm/query-loop'
@@ -208,7 +209,7 @@ export function createSendFlow(core: ChatCore, sessions: SessionFlow, prompt: Pr
       const chatModel = await getFeatureModel('fairy_chat', config.openaiCardModel || 'qwen3.6-flash')
       const synced = await solevupGetActiveModelApiKey().catch(() => null)
       const dashscopeApiKey = synced?.apiKey || getDashScopeApiKey(config) || ''
-      if (!dashscopeApiKey && !isAnthropicModel(chatModel)) {
+      if (!dashscopeApiKey && !isAnthropicModel(chatModel) && !isGeminiModel(chatModel)) {
         core.addSystemNote(NO_KEY_NOTE)
         if (ownsUi()) core.emitFairy('idle')
         return

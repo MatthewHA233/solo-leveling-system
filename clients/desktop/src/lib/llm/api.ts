@@ -9,6 +9,7 @@
 
 import { Stream } from './stream'
 import { isAnthropicModel, streamAnthropic } from './anthropic-stream'
+import { isGeminiModel, streamGemini } from './gemini-stream'
 import { hideImagesFromModel, normalizeMessagesForAPI } from './normalize'
 import { logModelUsage, type DashScopeUsage } from '../model-audit'
 import type { ModelCallLog } from '../local-api'
@@ -19,7 +20,8 @@ import type { Message, UserMessage, AssistantMessage, ContentBlock, ToolDefiniti
 export type ApiStreamChunk =
   | { type: 'textDelta'; delta: string }
   | { type: 'reasoningDelta'; delta: string }   // 思考模型（enable_thinking）的推理流
-  | { type: 'toolCallDelta'; index: number; id: string | null; name: string | null; argsDelta: string | null }
+  // signature：Gemini 的思考签名，跟着这次工具调用存下来（ToolUseBlock.signature）
+  | { type: 'toolCallDelta'; index: number; id: string | null; name: string | null; argsDelta: string | null; signature?: string | null }
   // cacheReadTokens / cacheCreationTokens：Anthropic 提示缓存读到、写入的部分（inputTokens 不含它们）
   | { type: 'done'; stopReason: string; inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheCreationTokens?: number }
   | { type: 'error'; status: number; message: string }
@@ -225,6 +227,8 @@ export function queryModel(
 
   // Anthropic（claude-*）走 Rust 代理通道，见 anthropic-stream.ts
   if (isAnthropicModel(options.model)) return streamAnthropic(messages, options)
+  // Gemini（gemini-*）同样走代理通道，见 gemini-stream.ts
+  if (isGeminiModel(options.model)) return streamGemini(messages, options)
   const abortController = new AbortController()
   const signal = options.signal
     ? AbortSignal.any([options.signal, abortController.signal])

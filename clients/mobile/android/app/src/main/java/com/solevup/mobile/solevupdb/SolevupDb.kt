@@ -1750,12 +1750,13 @@ class SolevupDb(context: Context) :
 
   private fun normalizeProvider(raw: String?): String {
     val p = raw?.trim().orEmpty().ifEmpty { PROVIDER_DASHSCOPE }
-    require(p == PROVIDER_DASHSCOPE || p == PROVIDER_ANTHROPIC || p == PROVIDER_FISH) { "不认识的提供商：$p" }
+    require(p == PROVIDER_DASHSCOPE || p == PROVIDER_ANTHROPIC || p == PROVIDER_GOOGLE || p == PROVIDER_FISH) { "不认识的提供商：$p" }
     return p
   }
 
   private fun defaultKeyLabel(provider: String) = when (provider) {
     PROVIDER_ANTHROPIC -> "Anthropic API Key"
+    PROVIDER_GOOGLE -> "Google AI Studio API Key"
     PROVIDER_FISH -> "Fish Audio API Key"
     else -> "百炼 API Key"
   }
@@ -1925,7 +1926,7 @@ class SolevupDb(context: Context) :
       val source = queryString(db, "SELECT value FROM sync_meta WHERE key = 'model_catalog_source'", emptyArray())
       val seeded = if (count == 0L || source == CATALOG_SOURCE_SEED) {
         val seedIds = rows.map { it.id }.toSet()
-        val pulled = listModelCatalog(includeDeleted = true).filter { it.provider == PROVIDER_ANTHROPIC && it.id !in seedIds }
+        val pulled = listModelCatalog(includeDeleted = true).filter { (it.provider == PROVIDER_ANTHROPIC || it.provider == PROVIDER_GOOGLE) && it.id !in seedIds }
         replaceModelCatalogWithSeeds(db, rows + pulled) > 0
       } else {
         var added = 0
@@ -2233,7 +2234,8 @@ class SolevupDb(context: Context) :
    */
   private fun cacheReadMultiplier(modelId: String): Double = when {
     listOf("claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-1", "claude-mythos-5-2").any { modelId.startsWith(it) } -> 0.025
-    listOf("claude-opus-5-5", "claude-sonnet-5-5").any { modelId.startsWith(it) } -> 0.05
+    // Gemini 的隐式缓存命中：Gemini 4 打 0.5 折，Gemini 3 打 1 折（走下面的 0.1）
+    listOf("claude-opus-5-5", "claude-sonnet-5-5", "gemini-4").any { modelId.startsWith(it) } -> 0.05
     else -> 0.1
   }
 
@@ -3177,6 +3179,8 @@ class SolevupDb(context: Context) :
 
     const val PROVIDER_DASHSCOPE = "dashscope"
     const val PROVIDER_ANTHROPIC = "anthropic"
+    /** Google AI Studio（Gemini API） */
+    const val PROVIDER_GOOGLE = "google"
     /** Fish Audio（TTS）。不是聊天模型的提供商，模型中心不列；放这里是为了跟着同步 */
     val SYNCED_SETTING_KEYS = setOf("fish_reference_id", "fish_model")
     const val SEED_SETTING_TIME = "2000-01-01T00:00:00.000Z"

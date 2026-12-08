@@ -182,6 +182,13 @@ export default function ChatPanel({ messages, isProcessing, onSend, takeVoiceIma
     return () => { cancelled = true }
   }, [])
 
+  // 启动时从 models.dev 拉来的模型（Claude、Gemini）比这里第一次读库晚：拉完重读一遍，下拉里才有
+  useEffect(() => {
+    const onCatalogUpdated = () => { void invoke<ModelDef[]>('list_models').then(setModels).catch(() => {}) }
+    window.addEventListener('model-catalog-updated', onCatalogUpdated)
+    return () => window.removeEventListener('model-catalog-updated', onCatalogUpdated)
+  }, [])
+
   useEffect(() => {
     const onBindingUpdated = (event: Event) => {
       const detail = (event as CustomEvent<{ feature?: string; modelId?: string }>).detail

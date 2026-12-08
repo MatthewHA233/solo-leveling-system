@@ -37,6 +37,8 @@ export interface ToolCall {
   id: string
   name: string
   arguments: string   // JSON string
+  /** Gemini 的思考签名（见 gemini-stream.ts），别的模型没有 */
+  signature?: string
 }
 
 export interface ToolResult {
@@ -100,7 +102,7 @@ const MAX_API_RETRIES = 3
 
 interface ModelReply {
   text: string
-  pendingCalls: Map<number, { id: string; name: string; args: string }>
+  pendingCalls: Map<number, { id: string; name: string; args: string; signature?: string }>
   stopReason: StopReason
   /** 接口返回的真实用量：压缩按它算历史体量（见 context-window.ts） */
   inputTokens: number
@@ -119,7 +121,7 @@ async function consumeModelStream(
   onOutput: () => void,
 ): Promise<ModelReply> {
   let text = ''
-  const pendingCalls = new Map<number, { id: string; name: string; args: string }>()
+  const pendingCalls = new Map<number, { id: string; name: string; args: string; signature?: string }>()
   let stopReason: StopReason = 'end_turn'
   let inputTokens = 0
   let outputTokens = 0
@@ -155,6 +157,7 @@ async function consumeModelStream(
         if (chunk.id) entry.id = chunk.id
         if (chunk.name) entry.name = chunk.name
         if (chunk.argsDelta) entry.args += chunk.argsDelta
+        if (chunk.signature) entry.signature = chunk.signature
         break
       }
 
@@ -281,6 +284,7 @@ export async function runQueryLoop(params: QueryParams): Promise<Message[]> {
         id: v.id || `call_${randomUUID().slice(0, 8)}`,
         name: v.name,
         arguments: v.args,
+        signature: v.signature,
       }))
 
     // 构建 content blocks：文本 + tool_use（OpenAI 要求 assistant 消息含 tool_use blocks）
@@ -289,7 +293,7 @@ export async function runQueryLoop(params: QueryParams): Promise<Message[]> {
     for (const call of toolCalls) {
       let input: Record<string, unknown> = {}
       try { input = JSON.parse(call.arguments || '{}') } catch { /* ignore */ }
-      contentBlocks.push({ type: 'tool_use', id: call.id, name: call.name, input })
+      contentBlocks.push({ type: 'tool_use', id: call.id, name: call.name, input, ...(call.signature ? { signature: call.signature } : {}) })
     }
 
     const assistantMsg: AssistantMessage = {

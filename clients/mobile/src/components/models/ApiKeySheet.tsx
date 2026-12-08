@@ -116,7 +116,7 @@ export default function ApiKeySheet({
 
             <Segmented
               value={provider}
-              options={(['dashscope', 'anthropic'] as const).map((p) => ({ value: p, label: KEY_PROVIDER_META[p].label }))}
+              options={(['dashscope', 'anthropic', 'google'] as const).map((p) => ({ value: p, label: KEY_PROVIDER_META[p].label }))}
               onChange={(v) => onProviderChange(v as KeyProvider)}
             />
 

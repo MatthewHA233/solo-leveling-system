@@ -4,7 +4,7 @@
 // 真正的模型库在 SQLite（model_registry / model_pricing），和 desktop 双向同步：
 // 两端都导出，收到后按行合并，updated_at 新的赢，删除靠 deleted_at 标记传过去（SolevupDb.mergeModelCatalog）。
 // 这里的静态种子在「还没和 desktop 同步过」时写进库垫底；同步过时只补库里缺的行，让费用能算、绑定能选。
-// Anthropic 的模型不在种子里：两端各自从 models.dev 拉（models-dev.ts、pullAnthropicModels），启动时拉一次，模型中心里也能手动拉。
+// Anthropic 和 Gemini 的模型不在种子里：两端各自从 models.dev 拉（models-dev.ts、pullCatalogModels），启动时拉一次，模型中心里也能手动拉。
 // models.dev 和 Anthropic 一样从「网络代理」的端口出去（AppProxy.kt），没配端口时跟随系统代理或 VPN。
 // ⚠ 对齐流程：desktop 改种子后，把本文件 SEEDS/NOTES 等与之逐条比对更新（结构刻意保持逐行可对照）。
 // 数据来源：cn-beijing 百炼价目（元/百万 token）；Vercel AI Gateway（美元折算成元）。
@@ -12,7 +12,7 @@
 
 import { hasProxyPort, isConnectError } from '../network'
 import { solevupListModelCatalogJson, solevupSeedModelCatalogIfEmpty, solevupUpsertModelCatalog } from '../solevupdb'
-import { MODELS_DEV_URL, fetchAnthropicCatalog } from './models-dev'
+import { MODELS_DEV_URL, fetchModelCatalog } from './models-dev'
 
 /** decision = 决策模型（只做选择题 / 打分题，走 Vercel AI Gateway） */
 export type ModelCategory = 'text' | 'omni' | 'realtime' | 'embedding' | 'asr' | 'decision'
@@ -370,9 +370,9 @@ async function loadModelsDev(): Promise<string> {
   }
 }
 
-/** 从 models.dev 拉 Anthropic 的模型清单和价目写进库并刷新缓存，返回写入的行数。失败时抛出，message 可直接展示 */
-export async function pullAnthropicModels(): Promise<number> {
-  const rows = await fetchAnthropicCatalog(loadModelsDev)
+/** 从 models.dev 拉 Anthropic 和 Gemini 的模型清单和价目写进库并刷新缓存，返回写入的行数。失败时抛出，message 可直接展示 */
+export async function pullCatalogModels(): Promise<number> {
+  const rows = await fetchModelCatalog(loadModelsDev)
   await ensureModelCatalog()
   const count = await solevupUpsertModelCatalog(JSON.stringify(rows))
   await refreshModelCatalog()

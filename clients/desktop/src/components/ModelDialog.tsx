@@ -29,6 +29,7 @@ import { theme, hud, ti, tiSurface, tiInput, tiTitle, tiKey, tiNotice } from '..
 import HudSelect from './HudSelect'
 import Tooltip from './Tooltip'
 import claudeIconUrl from '../assets/model-icons/claude.svg'
+import geminiIconUrl from '../assets/model-icons/gemini.svg'
 import type {
   CallLogBucket,
   CallLogGranularity,
@@ -49,7 +50,7 @@ import {
   listModelApiKeys,
   openBailianModelDetail,
   openBailianLogin,
-  pullAnthropicModels,
+  pullCatalogModels,
   scanBailianFreeQuota,
   setActiveModelApiKey,
   takeBailianQuotaProgress,
@@ -126,7 +127,8 @@ const MODEL_ICON_URL = 'https://img.alicdn.com/imgextra/i3/O1CN01Kmx9dR1wcHOaMMX
 
 /** 模型卡片的图标按提供商选；没有专门图标的用百炼的 */
 function modelIconUrl(provider: string): string {
-  return provider === 'anthropic' ? claudeIconUrl : MODEL_ICON_URL
+  if (provider === 'anthropic') return claudeIconUrl
+  return provider === 'google' ? geminiIconUrl : MODEL_ICON_URL
 }
 
 function normalizeBailianName(name: string | null | undefined): string | null {
@@ -202,7 +204,10 @@ function priceText(n: number | null | undefined): string {
   return n == null ? '-' : String(n)
 }
 
-type KeyProvider = 'dashscope' | 'anthropic'
+type KeyProvider = 'dashscope' | 'anthropic' | 'google'
+
+/** 走官方接口直连的提供商（请求走网络代理的端口）在卡片上标的名字 */
+const DIRECT_PROVIDER_LABEL: Record<string, string> = { anthropic: 'Anthropic', google: 'Google' }
 
 /** 各提供商的 Key 弹层文案（同一个 Key 库，按提供商分开看） */
 const KEY_PROVIDER_META: Record<KeyProvider, { label: string; hint: string; url: string; pageName: string; defaultLabel: string }> = {
@@ -219,6 +224,13 @@ const KEY_PROVIDER_META: Record<KeyProvider, { label: string; hint: string; url:
     url: 'https://console.anthropic.com/settings/keys',
     pageName: 'Anthropic 控制台',
     defaultLabel: 'Anthropic API Key',
+  },
+  google: {
+    label: 'Google',
+    hint: 'Google AI Studio 的 API Key（Gemini；请求走设置 → 网络代理里的端口）',
+    url: 'https://aistudio.google.com/apikey',
+    pageName: 'Google AI Studio',
+    defaultLabel: 'Google AI Studio API Key',
   },
 }
 
@@ -570,7 +582,7 @@ export default function ModelDialog({ open, config, onUpdate, onClose }: Props) 
 
   const scanFreeQuota = useCallback(async () => {
     // 免费额度是百炼的概念：走 Vercel 的决策模型不扫
-    const bailianModels = models.filter((m) => m.provider !== 'vercel' && m.provider !== 'anthropic')
+    const bailianModels = models.filter((m) => m.provider !== 'vercel' && !(m.provider in DIRECT_PROVIDER_LABEL))
     setErr(null)
     setScanningQuota(true)
     startBailianLoginPolling()
@@ -753,8 +765,8 @@ export default function ModelDialog({ open, config, onUpdate, onClose }: Props) 
     setErr(null)
     setPullingClaude(true)
     try {
-      const count = await pullAnthropicModels()
-      setSaved(`Claude 模型已更新，共 ${count} 个`)
+      const count = await pullCatalogModels()
+      setSaved(`Claude / Gemini 模型已更新，共 ${count} 个`)
       setTimeout(() => setSaved(null), 1800)
       await loadBase()
     } catch (e) {
@@ -2099,7 +2111,7 @@ function LibraryTab({
               {scanningQuota ? '扫描过程' : '扫描结果'}
             </button>
           )}
-          <Tooltip content="从 models.dev 拉取 Anthropic 最新的模型清单和价目（启动时也会自动拉一次）">
+          <Tooltip content="从 models.dev 拉取 Claude 和 Gemini 最新的模型清单和价目（启动时也会自动拉一次）">
             <button
               type="button"
               onClick={onPullClaude}
@@ -2111,7 +2123,7 @@ function LibraryTab({
               }}
             >
               <RefreshCw size={12} style={pullingClaude ? { animation: 'model-dialog-spin 1s linear infinite' } : undefined} />
-              {pullingClaude ? '更新中' : '更新 Claude 模型'}
+              {pullingClaude ? '更新中' : '更新 Claude / Gemini 模型'}
             </button>
           </Tooltip>
           <Segmented
@@ -2186,7 +2198,7 @@ function ModelCard({
   const displayName = model.display_name?.trim() || model.id
   const accent = modelCategoryAccent(model.category)
   // 走网关 / 官方直连的模型：没有百炼详情页，标一下渠道
-  const isVercel = model.provider === 'vercel' || model.provider === 'anthropic'
+  const isVercel = model.provider === 'vercel' || model.provider in DIRECT_PROVIDER_LABEL
 
   return (
     <div className="hud-card" style={{ '--accent': accent, '--accent-soft': `${accent}55`, padding: '14px 14px 12px 18px' } as CSSProperties}>
@@ -2207,7 +2219,7 @@ function ModelCard({
                 {displayName}
               </span>
               <span style={{ color: accent, background: tiSurface.well, boxShadow: tiSurface.wellShadow, borderRadius: 3, padding: '1px 6px', fontSize: 10, fontWeight: 700 }}>
-                {model.provider === 'anthropic' ? 'Anthropic' : 'Vercel'}
+                {DIRECT_PROVIDER_LABEL[model.provider] ?? 'Vercel'}
               </span>
             </div>
           ) : (
@@ -2712,7 +2724,7 @@ function ApiKeyPopover({
   return (
     <div style={apiKeyPopoverStyle}>
       <div style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
-        {(['dashscope', 'anthropic'] as const).map((p) => (
+        {(['dashscope', 'anthropic', 'google'] as const).map((p) => (
           <button key={p} type="button" onClick={() => onProviderChange(p)} style={{
             ...plainActionStyle,
             flex: 1,

@@ -1441,7 +1441,7 @@ const textareaStyle: React.CSSProperties = {
   lineHeight: 1.5,
 }
 
-/** 网络代理：Anthropic 和 Fish 语音都从这个本机端口出去（127.0.0.1） */
+/** 网络代理：Anthropic、Gemini 和 Fish 语音都从这个本机端口出去（127.0.0.1） */
 function NetworkProxyForm() {
   const [port, setPort] = useState('')
   const [loaded, setLoaded] = useState(false)
@@ -1475,7 +1475,7 @@ function NetworkProxyForm() {
   return (
     <Section title="网络代理" icon={Globe}>
       <div style={{ fontSize: 12, color: theme.textSecondary, marginBottom: 10, lineHeight: 1.7 }}>
-        Anthropic 和 Fish 语音都从这个本机代理端口出去（127.0.0.1）。端口和你的代理软件保持一致，默认 7890。
+        Anthropic、Gemini 和 Fish 语音都从这个本机代理端口出去（127.0.0.1）。端口和你的代理软件保持一致，默认 7890。
       </div>
       <Field label="代理端口" value={port} onChange={setPort} placeholder="7890" />
       {error && <div style={{ fontSize: 12, color: theme.warningOrange, marginTop: 6 }}>{error}</div>}

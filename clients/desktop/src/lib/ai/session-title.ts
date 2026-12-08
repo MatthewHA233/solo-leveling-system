@@ -7,64 +7,11 @@
 // ══════════════════════════════════════════════
 
 import type { AgentConfig } from '../agent/agent-config'
-import { getDashScopeApiKey } from '../agent/agent-config'
-import type { LLMMessage, SessionMessage } from '../agent/agent-memory'
-import { getFeatureModel, logModelUsage, type DashScopeUsage } from '../model-audit'
+import type { SessionMessage } from '../agent/agent-memory'
+import { askModelOnce } from '../llm/ask-once'
+import { getFeatureModel } from '../model-audit'
 
 const MAX_INPUT_CHARS = 1000
-
-// 一次性非流式调用——只有标题生成这种短同步场景需要
-async function chatOnce(
-  config: AgentConfig,
-  messages: readonly LLMMessage[],
-  model: string,
-  feature: string,
-): Promise<string> {
-  const apiKey = config.aiProvider === 'gemini'
-    ? config.geminiApiKey
-    : getDashScopeApiKey(config)
-  if (!apiKey) throw new Error('API Key 未配置')
-
-  const baseUrl = config.aiProvider === 'gemini'
-    ? config.geminiApiBase
-    : config.openaiApiBase
-  const url = `${baseUrl}/v1/chat/completions`
-
-  const startedAt = new Date().toISOString()
-  const startedMs = Date.now()
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({ model, messages }),
-  })
-
-  if (!response.ok) {
-    const text = await response.text()
-    throw new Error(`AI API 错误 ${response.status}: ${text.slice(0, 200)}`)
-  }
-
-  const result = await response.json() as {
-    choices: { message: { content: string } }[]
-    usage?: DashScopeUsage
-  }
-
-  if (config.aiProvider !== 'gemini' && result.usage) {
-    void logModelUsage({
-      feature,
-      modelId: model,
-      startedAt,
-      durationMs: Date.now() - startedMs,
-      usage: result.usage,
-      success: true,
-      metadata: { source: 'session-title' },
-    })
-  }
-
-  return result.choices[0]?.message?.content ?? ''
-}
 
 function flattenForTitle(messages: readonly SessionMessage[]): string {
   const parts: string[] = []
@@ -93,22 +40,15 @@ const SYSTEM_PROMPT = `你是会话标题生成器。根据用户与助手的对
  */
 export async function generateSessionTitle(
   messages: readonly SessionMessage[],
-  config: AgentConfig,
+  _config: AgentConfig,   // 现在不用了（模型和 Key 都按功能绑定走），留着是为了不动调用方
 ): Promise<string | null> {
   const text = flattenForTitle(messages)
   if (!text.trim()) return null
 
   try {
     const titleModel = await getFeatureModel('session_title', 'qwen3.6-flash')
-    const reply = await chatOnce(
-      config,
-      [
-        { role: 'system', content: SYSTEM_PROMPT },
-        { role: 'user', content: text },
-      ],
-      titleModel,
-      'session_title',
-    )
+    // 绑成哪家的模型都行（千问、Claude、Gemini），见 lib/llm/ask-once.ts
+    const reply = await askModelOnce({ feature: 'session_title', model: titleModel, system: SYSTEM_PROMPT, user: text })
 
     // 容错解析：优先 JSON，其次正则抓 title 字段，最后兜底取首行
     const raw = reply.trim()

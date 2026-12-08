@@ -26,6 +26,8 @@ export interface ToolUseBlock {
   readonly id: string
   readonly name: string
   readonly input: Record<string, unknown>
+  /** Gemini 调工具时带的思考签名，下一次请求要原样带回去（见 gemini-stream.ts）。别的模型没有 */
+  readonly signature?: string
 }
 
 export interface ToolResultBlock {

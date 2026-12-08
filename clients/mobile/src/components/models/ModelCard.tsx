@@ -7,7 +7,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { alpha, fonts, theme } from '../../theme'
 import { parseList, type ModelDef } from '../../lib/models/registry'
 import type { ModelFreeQuota } from '../../lib/models/model-audit'
-import { MODALITY_ZH, formatTokens, tierLabel, tone } from './model-utils'
+import { DIRECT_PROVIDER_LABEL, MODALITY_ZH, formatTokens, tierLabel, tone } from './model-utils'
 
 function PriceTag({ label, value, currency }: { label: string; value: number | null; currency?: string }) {
   return (
@@ -26,14 +26,14 @@ export default function ModelCard({ model, quota, onOpenBailianDetail }: {
   const modalities = parseList(model.modalities)
   const displayName = model.display_name?.trim() || model.id
   // 走网关 / 官方直连的模型：没有百炼详情页，标一下渠道
-  const isVercel = model.provider === 'vercel' || model.provider === 'anthropic'
+  const isVercel = model.provider === 'vercel' || model.provider in DIRECT_PROVIDER_LABEL
 
   return (
     <View style={styles.card}>
       {isVercel ? (
         <View style={styles.nameRow}>
           <Text style={styles.name}>{displayName}</Text>
-          <Text style={styles.chip}>{model.provider === 'anthropic' ? 'Anthropic' : 'Vercel'}</Text>
+          <Text style={styles.chip}>{DIRECT_PROVIDER_LABEL[model.provider] ?? 'Vercel'}</Text>
         </View>
       ) : (
         <Pressable accessibilityRole="link" hitSlop={4} onPress={onOpenBailianDetail}>

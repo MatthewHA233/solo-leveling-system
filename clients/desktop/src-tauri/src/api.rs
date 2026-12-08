@@ -2215,6 +2215,7 @@ pub fn create_router(
         .merge(crate::islands::routes())
         .merge(crate::network::routes())
         .merge(crate::anthropic::routes())
+        .merge(crate::gemini::routes())
         .layer(middleware::from_fn(notify_daynight_change))
         // axum 默认只收 2MB，全量同步一超过就 413，整轮失败
         .layer(DefaultBodyLimit::max(SYNC_BODY_LIMIT))

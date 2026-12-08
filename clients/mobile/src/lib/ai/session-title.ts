@@ -8,6 +8,7 @@
 
 import { getDashScopeApiKey, type AgentConfig } from '../agent/agent-config'
 import { isAnthropicModel } from '../llm/anthropic-stream'
+import { isGeminiModel } from '../llm/gemini-stream'
 import { queryModel } from '../llm/api'
 import { createUserMessage } from '../llm/types'
 import { getFeatureModel } from '../models/model-audit'
@@ -35,7 +36,7 @@ interface TitleCall {
 // 用量已由 api 层按 feature 记账（Anthropic 通道同样），这里再记一次就算成两笔了。
 // desktop 没传 max_tokens，这里也不传（走 queryModel 默认值）：思考模型的推理也占额度，压太低回复会被截断。
 async function chatOnce(call: TitleCall, text: string, feature: string): Promise<string> {
-  if (!call.apiKey && !isAnthropicModel(call.model)) throw new Error('API Key 未配置')
+  if (!call.apiKey && !isAnthropicModel(call.model) && !isGeminiModel(call.model)) throw new Error('API Key 未配置')
 
   let reply = ''
   const stream = queryModel([createUserMessage(text)], {

@@ -128,7 +128,7 @@ function toRetryableError(err: unknown): RetryableError {
       return { isNetworkError: true, message: err.message }
     }
     // 格式化的 API 错误（由 queryModel 的 error chunk 转换而来）；Claude 通道的文案是「Anthropic 返回 429：」
-    const match = err.message.match(/(?:API 错误|Anthropic 返回) (\d+)[:：]/)
+    const match = err.message.match(/(?:API 错误|Anthropic 返回|Gemini 返回) (\d+)[:：]/)
     if (match) {
       return { status: parseInt(match[1], 10), message: err.message }
     }

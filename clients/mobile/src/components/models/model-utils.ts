@@ -8,7 +8,10 @@ import { theme } from '../../theme'
 
 export type TabKey = 'usage' | 'library' | 'bindings'
 export type ViewMode = 'day' | 'week' | 'month'
-export type KeyProvider = 'dashscope' | 'anthropic'
+export type KeyProvider = 'dashscope' | 'anthropic' | 'google'
+
+/** 走官方接口直连的提供商在卡片上标的名字 */
+export const DIRECT_PROVIDER_LABEL: Record<string, string> = { anthropic: 'Anthropic', google: 'Google' }
 
 /** 语义色：成本红 / 输入蓝 / 免费绿 / 输出橙；只给数字和徽章用，配合文字标签，不单靠颜色区分 */
 export const tone = {
@@ -61,6 +64,13 @@ export const KEY_PROVIDER_META: Record<KeyProvider, { label: string; hint: strin
     url: 'https://console.anthropic.com/settings/keys',
     pageName: 'Anthropic 控制台',
     defaultLabel: 'Anthropic API Key',
+  },
+  google: {
+    label: 'Google',
+    hint: 'Google AI Studio 的 API Key（Gemini）',
+    url: 'https://aistudio.google.com/apikey',
+    pageName: 'Google AI Studio',
+    defaultLabel: 'Google AI Studio API Key',
   },
 }
 

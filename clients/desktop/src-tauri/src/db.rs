@@ -5978,6 +5978,8 @@ pub struct FeatureBinding {
 /// 提供商标识（存进 ai_provider_keys.provider；以后再加别的家就加一个值）
 pub const PROVIDER_DASHSCOPE: &str = "dashscope";
 pub const PROVIDER_ANTHROPIC: &str = "anthropic";
+/// Google AI Studio（Gemini API）
+pub const PROVIDER_GOOGLE: &str = "google";
 /// Fish Audio（TTS）。不是聊天模型的提供商，模型面板不列；放这里是为了跟着同步到手机
 pub const PROVIDER_FISH: &str = "fish";
 
@@ -5996,7 +5998,7 @@ fn key_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ModelApiKey> {
 fn normalize_provider(raw: Option<&str>) -> Result<String, String> {
     let p = raw.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(PROVIDER_DASHSCOPE);
     match p {
-        PROVIDER_DASHSCOPE | PROVIDER_ANTHROPIC | PROVIDER_FISH => Ok(p.to_string()),
+        PROVIDER_DASHSCOPE | PROVIDER_ANTHROPIC | PROVIDER_GOOGLE | PROVIDER_FISH => Ok(p.to_string()),
         other => Err(format!("不认识的提供商：{other}")),
     }
 }
@@ -6004,6 +6006,7 @@ fn normalize_provider(raw: Option<&str>) -> Result<String, String> {
 fn default_key_label(provider: &str) -> &'static str {
     match provider {
         PROVIDER_ANTHROPIC => "Anthropic API Key",
+        PROVIDER_GOOGLE => "Google AI Studio API Key",
         PROVIDER_FISH => "Fish Audio API Key",
         _ => "百炼 API Key",
     }
@@ -6793,10 +6796,11 @@ impl Database {
     const CACHE_WRITE_1H_MULTIPLIER: f64 = 2.0;
 
     /// 读缓存相对输入原价的倍率：一般 0.1；Opus 5.5 / Sonnet 5.5 是 0.05；Fable、Mythos 5.1 和 5.2 是 0.025。
+    /// Gemini 的隐式缓存命中：Gemini 4 打 0.5 折（0.05），Gemini 3 打 1 折（0.1）。
     /// 手机端 SolevupDb.kt cacheReadMultiplier 是同一份，改要两端一起改
     fn cache_read_multiplier(model_id: &str) -> f64 {
         const DEEP: [&str; 4] = ["claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-1", "claude-mythos-5-2"];
-        const HALF: [&str; 2] = ["claude-opus-5-5", "claude-sonnet-5-5"];
+        const HALF: [&str; 3] = ["claude-opus-5-5", "claude-sonnet-5-5", "gemini-4"];
         if DEEP.iter().any(|p| model_id.starts_with(p)) {
             0.025
         } else if HALF.iter().any(|p| model_id.starts_with(p)) {

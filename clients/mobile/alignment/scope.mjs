@@ -28,6 +28,9 @@ export const SCOPE = [
       { file: `${R}anthropic_stream.rs`, target: `${M}lib/llm/anthropic-stream.ts` },
       { file: LIB_RS, only: /anthropic/, target: `${M}lib/llm/anthropic-stream.ts` },
       { file: `${D}lib/llm/cache-watch.ts`, target: `${M}lib/llm/cache-watch.ts` },
+      { file: `${D}lib/llm/gemini-stream.ts`, target: `${M}lib/llm/gemini-stream.ts` },
+      { file: `${R}gemini.rs`, target: `${M}lib/llm/gemini-stream.ts` },
+      { file: `${R}gemini_stream.rs`, target: `${M}lib/llm/gemini-stream.ts` },
     ],
   },
   {

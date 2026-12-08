@@ -1255,7 +1255,7 @@ export interface ModelApiKey {
   is_active: boolean
   created_at: string
   updated_at: string
-  /** 'dashscope' | 'anthropic'（以后还会有别的） */
+  /** 'dashscope' | 'anthropic' | 'google'（以后还会有别的） */
   provider: string
 }
 

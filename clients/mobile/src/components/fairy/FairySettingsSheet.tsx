@@ -178,7 +178,7 @@ export default function FairySettingsSheet({ visible, onClose }: Props) {
                   value={proxyPort}
                   onChange={(v) => { setProxyPort(v); setSaved(false) }}
                   placeholder="留空就跟随系统"
-                  hint="Anthropic 和 Fish 语音从这个本机端口（127.0.0.1）出去，填手机上代理软件的端口，比如 2080。留空就跟随系统 VPN 或系统代理。只对这台设备生效。"
+                  hint="Anthropic、Gemini 和 Fish 语音从这个本机端口（127.0.0.1）出去，填手机上代理软件的端口，比如 2080。留空就跟随系统 VPN 或系统代理。只对这台设备生效。"
                 />
               )}
             </ScrollView>
@@ -371,7 +371,7 @@ function VoiceSection({ draft, update, fishKey, onFishKeyChange }: {
         </>
       )}
 
-      <Text style={styles.note}>聊天模型和百炼、Anthropic 的 Key 在「模型中心」里设置。</Text>
+      <Text style={styles.note}>聊天模型和百炼、Anthropic、Google 的 Key 在「模型中心」里设置。</Text>
     </>
   )
 }

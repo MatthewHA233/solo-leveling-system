@@ -16,6 +16,8 @@ mod protocol;
 mod protocol_genesis;
 mod anthropic;
 mod anthropic_stream;
+mod gemini;
+mod gemini_stream;
 mod network;
 mod protocol_gray;
 mod protocol_watch;
@@ -132,6 +134,20 @@ async fn anthropic_stream_start(
 ) -> Result<(), String> {
     let db = state.db.read().await.clone().ok_or_else(|| "数据库还没就绪".to_string())?;
     anthropic_stream::start_stream(app_handle, db, stream_id, feature, body, betas.unwrap_or_default()).await
+}
+
+/// Gemini 流式聊天：前端组好 body，这里走代理发出去，事件 gemini-stream-{streamId} 推回来
+#[tauri::command]
+async fn gemini_stream_start(
+    app_handle: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    stream_id: String,
+    feature: String,
+    model: String,
+    body: serde_json::Value,
+) -> Result<(), String> {
+    let db = state.db.read().await.clone().ok_or_else(|| "数据库还没就绪".to_string())?;
+    gemini_stream::start_stream(app_handle, db, stream_id, feature, model, body).await
 }
 
 /// 模型清单：走代理取 models.dev 的全量目录（JSON 文本），前端解析后写进模型库
@@ -2047,6 +2063,7 @@ pub fn run() {
             open_url_in_browser,
             fish_tts_connect,
             anthropic_stream_start,
+            gemini_stream_start,
             fetch_models_dev,
             fish_tts_send_text,
             fish_tts_flush,
