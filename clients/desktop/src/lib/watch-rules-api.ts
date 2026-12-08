@@ -53,6 +53,8 @@ export interface PresetEntry {
   /** 应用 = exe 名 / 网站 = 域名 / 分类 = 活动标签 id（字符串） */
   readonly target: string
   readonly limits: EntryLimits
+  /** 硬：这一项不许开小道（Fairy 也不能放）。默认可以商量 */
+  readonly hard: boolean
 }
 
 export interface WatchPreset {
@@ -141,6 +143,7 @@ interface RawEntry {
   kind: string
   target: string
   limits?: RawLimits
+  hard?: boolean
 }
 
 interface RawPreset {
@@ -197,7 +200,7 @@ function mapPreset(r: RawPreset): WatchPreset {
     id: r.id,
     name: r.name,
     mode: pick(r.mode, PRESET_MODES, 'block'),
-    entries: r.entries.map((e) => ({ kind: pick(e.kind, ENTRY_KINDS, 'app'), target: e.target, limits: mapLimits(e.limits) })),
+    entries: r.entries.map((e) => ({ kind: pick(e.kind, ENTRY_KINDS, 'app'), target: e.target, limits: mapLimits(e.limits), hard: e.hard === true })),
     usedBy: r.used_by,
     updatedAt: r.updated_at,
   }
@@ -263,7 +266,7 @@ export function updatePreset(id: string, patch: PresetPatch): Promise<WatchPrese
   const body = {
     name: patch.name,
     mode: patch.mode,
-    entries: patch.entries?.map((e) => ({ kind: e.kind, target: e.target, limits: limitsBody(e.limits) })),
+    entries: patch.entries?.map((e) => ({ kind: e.kind, target: e.target, limits: limitsBody(e.limits), hard: e.hard })),
   }
   return changed(call<RawPreset>(presetPath(id), jsonInit('PATCH', body)).then(mapPreset))
 }

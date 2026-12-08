@@ -142,6 +142,7 @@ import { useIslands } from './lib/islands/use-islands'
 import { useIslandLock } from './lib/islands/use-island-lock'
 import { useDayPlanAuto } from './lib/islands/use-day-plan-auto'
 import { fetchDayPlan } from './lib/islands/day-plan-api'
+import { usePassEvents } from './lib/protocol-pass'
 import { describeDayPlan } from './lib/islands/day-plan'
 import { DAYNIGHT_CHANGED_EVENT } from './lib/islands/island-api'
 import ActivityToast from './components/ActivityToast'
@@ -1137,6 +1138,8 @@ export default function App() {
   useIslandLock(activityPalette, islandPlacements)
   // 今天哪一条到点没做上：自动出下一版方案（A → B → C）
   useDayPlanAuto(activityPalette, islandPlacements)
+  // 开着的小道被判断模型看成跑偏 / 被收回：给 Fairy 留一条后台通知
+  usePassEvents()
 
   // 昼夜表的数据被别处改了（Fairy 的工具可能跑在另一个窗口）：重新取一遍。
   // 撤销栈是按旧数据拍的快照，按它撤回会盖掉新写进来的，所以一并清掉（同 AUDIT-001）

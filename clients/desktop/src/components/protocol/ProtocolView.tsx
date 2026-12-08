@@ -1,6 +1,6 @@
 // ══════════════════════════════════════════════
 // 协议志：协议（每份协议的呈现和制定；监督规则在制定里、设备条文下面）/ 应用（每天各应用用了多久、挂哪些活动标签）/
-//         清单（滴答清单式的任务树）/ 动机云（动机长出行动的蓝图）
+//         清单（滴答清单式的任务树）/ 复盘（某一天换过几版安排、开过哪些小道、判断模型判了什么）/ 动机云（动机长出行动的蓝图）
 //   面板标题「协议志」已在主面板凸台上，这里只放视图切换。
 //   动机云逐帧跑膜模拟，不在它那页时卸载，省 CPU / 内存。
 //   视图栏右侧「觉醒」：全幅播放开局时生成的觉醒片（AwakenFilm；本机有这部片子才出现）。
@@ -16,11 +16,12 @@ import MotiveCloud from '../motive-cloud/MotiveCloud'
 import ChecklistView from './checklist/ChecklistView'
 import LockView from './lock/LockView'
 import AppUsageView from './apps/AppUsageView'
+import ReviewView from './review/ReviewView'
 import AwakenFilm from './AwakenFilm'
 import { useAwakenFilmAvailable } from './use-awaken-film'
 
-type ProtocolSubview = 'lock' | 'apps' | 'checklist' | 'motives'
-const SUBVIEWS: readonly ProtocolSubview[] = ['lock', 'apps', 'checklist', 'motives']
+type ProtocolSubview = 'lock' | 'apps' | 'checklist' | 'review' | 'motives'
+const SUBVIEWS: readonly ProtocolSubview[] = ['lock', 'apps', 'checklist', 'review', 'motives']
 
 const SUBVIEW_KEY = 'slu.protocol.subview'
 
@@ -77,6 +78,7 @@ export default function ProtocolView(props: ProtocolViewProps) {
             { value: 'lock', label: '协议', led: ti.led, tip: '你立的每一份协议：从哪几句话来、立了哪几条' },
             { value: 'apps', label: '应用', led: ti.led, tip: '每天各应用用了多久，给应用挂活动标签（应用分类）' },
             { value: 'checklist', label: '清单', led: ti.led, tip: '任务清单：多层清单 + 无限子任务，和昼夜表的计划是同一份' },
+            { value: 'review', label: '复盘', led: ti.led, tip: '某一天：安排换过几版、开过哪些小道、判断模型判了什么' },
             { value: 'motives', label: '动机云', led: ti.sys, tip: '动机长出行动方向的蓝图' },
           ]}
         />
@@ -99,6 +101,7 @@ export default function ProtocolView(props: ProtocolViewProps) {
         {subview === 'checklist' && (
           <ChecklistView palette={props.palette} onPaletteChange={props.onPaletteChange} onPlanNodesChange={props.onPlanNodesChange} />
         )}
+        {subview === 'review' && <ReviewView />}
         {subview === 'motives' && <MotiveCloud />}
       </div>
       {filmOpen && <AwakenFilm onClose={() => setFilmOpen(false)} />}

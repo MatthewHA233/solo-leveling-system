@@ -76,6 +76,9 @@ pub struct PresetEntry {
     pub target: String,
     #[serde(default)]
     pub limits: EntryLimits,
+    /// 硬：这一项不许开小道（Fairy 也不能放）。默认是可以商量的
+    #[serde(default)]
+    pub hard: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -259,7 +262,7 @@ fn clean_entries(list: Vec<PresetEntry>) -> Result<Vec<PresetEntry>, String> {
             return Err("应用分类要用活动标签的 id".into());
         }
         if seen.insert((kind.clone(), target.to_lowercase())) {
-            out.push(PresetEntry { kind, target: target.to_string(), limits: clean_limits(e.limits)? });
+            out.push(PresetEntry { kind, target: target.to_string(), limits: clean_limits(e.limits)?, hard: e.hard });
         }
     }
     Ok(out)
@@ -640,7 +643,7 @@ mod tests {
     use super::*;
 
     fn entry(kind: &str, target: &str) -> PresetEntry {
-        PresetEntry { kind: kind.into(), target: target.into(), limits: EntryLimits::default() }
+        PresetEntry { kind: kind.into(), target: target.into(), limits: EntryLimits::default(), hard: false }
     }
 
     #[test]

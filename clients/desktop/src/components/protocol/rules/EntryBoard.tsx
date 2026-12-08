@@ -90,10 +90,12 @@ export default function EntryBoard({ entries, mode, palette, onChange }: {
 
   const toggle = (kind: EntryKind, target: string) => {
     const key = entryKey(kind, target)
-    onChange(taken.has(key) ? entries.filter((e) => keyOf(e) !== key) : [...entries, { kind, target, limits: NO_LIMITS }])
+    onChange(taken.has(key) ? entries.filter((e) => keyOf(e) !== key) : [...entries, { kind, target, limits: NO_LIMITS, hard: false }])
   }
   const setLimits = (e: PresetEntry, limits: EntryLimits) =>
     onChange(entries.map((x) => (keyOf(x) === keyOf(e) ? { ...x, limits } : x)))
+  const setHard = (e: PresetEntry, hard: boolean) =>
+    onChange(entries.map((x) => (keyOf(x) === keyOf(e) ? { ...x, hard } : x)))
 
   const q = query.trim().toLowerCase()
   const candidates: Candidate[] = [
@@ -120,7 +122,7 @@ export default function EntryBoard({ entries, mode, palette, onChange }: {
                 <Mark kind={e.kind} target={e.target} />
                 <span className="wr-tile-body">
                   <span className="wr-tile-name">{label(e)}</span>
-                  <span className="wr-tile-limit" data-set={hasLimits(e.limits) ? '1' : undefined}>{limitsText(e.limits, mode)}</span>
+                  <span className="wr-tile-limit" data-set={hasLimits(e.limits) ? '1' : undefined}>{limitsText(e.limits, mode)}{e.hard ? ' · 不许开小道' : ''}</span>
                 </span>
               </button>
               <button type="button" className="pl-chip-btn" aria-label={`去掉 ${label(e)}`} onClick={() => toggle(e.kind, e.target)}><X size={11} /></button>
@@ -141,6 +143,18 @@ export default function EntryBoard({ entries, mode, palette, onChange }: {
             app={opened.kind === 'app' ? opened.target : undefined}
             onChange={(limits) => setLimits(opened, limits)}
           />
+          {mode === 'block' && (
+            <div className="wr-row" style={{ marginTop: 10 }}>
+              <button type="button" className="ti-key" data-active={opened.hard ? '1' : undefined} aria-pressed={opened.hard} style={{ height: 28, padding: '0 12px', fontSize: 12.5 }} onClick={() => setHard(opened, !opened.hard)}>
+                {opened.hard ? '不许开小道' : '可以商量'}
+              </button>
+              <span className="pl-hint">
+                {opened.hard
+                  ? '锁着的时候，跟 Fairy 说什么理由它都不能放'
+                  : '锁着的时候你跟 Fairy 说了理由，它可以临时放行；放行期间判断模型每分钟照理由看一次，跑偏了它会来问'}
+              </span>
+            </div>
+          )}
         </div>
       )}
 

@@ -63,6 +63,9 @@ const TOOL_LABELS: Record<string, string> = {
   CheckIslandItem: '勾掉浮岛里的事',
   GetDayPlan: '看今天的方案',
   AdjustDayPlan: '重排今天的安排',
+  OpenSidePath: '开小道',
+  CloseSidePath: '收回小道',
+  GetSidePaths: '看开过的小道',
   CreatePlanTask: '新建计划任务',
   RememberTagAlias: '记住标签说法',
 }

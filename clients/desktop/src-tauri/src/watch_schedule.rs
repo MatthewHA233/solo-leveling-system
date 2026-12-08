@@ -163,7 +163,7 @@ impl List {
                     e.intent.clear();
                 }
             },
-            None => list.push(AllowEntry { rule, gray: smart.is_some(), intent: smart.unwrap_or("").trim().to_string() }),
+            None => list.push(AllowEntry { rule, gray: smart.is_some(), intent: smart.unwrap_or("").trim().to_string(), pass: None }),
         }
     }
 
@@ -211,6 +211,8 @@ fn plan_now(conn: &Connection, now: NaiveDateTime) -> Result<Plan, String> {
     let mut names: Vec<String> = Vec::new();
     let mut end: Option<NaiveDateTime> = None;
     let mut stamp = DefaultHasher::new();
+    let mut hard_apps: Vec<String> = Vec::new();
+    let mut hard_sites: Vec<String> = Vec::new();
 
     for rule in rules_in_force(conn, now.date())? {
         let anchor = parse_time(&rule.created_at).map(|t| t.date()).unwrap_or_else(|| now.date());
@@ -249,6 +251,14 @@ fn plan_now(conn: &Connection, now: NaiveDateTime) -> Result<Plan, String> {
 
         for e in &entries {
             let Some(x) = expand(conn, e) else { continue };
+            if e.hard {
+                for (is_site, item) in &x.items {
+                    let list = if *is_site { &mut hard_sites } else { &mut hard_apps };
+                    if !list.iter().any(|h| h.eq_ignore_ascii_case(item)) {
+                        list.push(item.clone());
+                    }
+                }
+            }
             let counted = watch_usage::counted(&e.limits);
             let over = if counted {
                 let w = watched_of(&x, e, start);
@@ -322,6 +332,7 @@ fn plan_now(conn: &Connection, now: NaiveDateTime) -> Result<Plan, String> {
         for e in list.apps.iter().chain(list.sites.iter()) {
             (&e.rule, e.gray, &e.intent).hash(&mut stamp);
         }
+        ("hard", &hard_apps, &hard_sites).hash(&mut stamp);
         IslandLockWant {
             mode,
             // 白名单只来自锁屏强度：这一局盖满屏幕（lock_screen.rs）
@@ -333,6 +344,8 @@ fn plan_now(conn: &Connection, now: NaiveDateTime) -> Result<Plan, String> {
             apps: list.apps,
             sites: list.sites,
             end_at: end.map(fmt_time),
+            hard_apps,
+            hard_sites,
         }
     });
     Ok(Plan { want, watched, reminds })
@@ -484,6 +497,6 @@ mod tests {
     }
 
     fn entry(rule: &str, gray: bool, intent: &str) -> AllowEntry {
-        AllowEntry { rule: rule.into(), gray, intent: intent.into() }
+        AllowEntry { rule: rule.into(), gray, intent: intent.into(), pass: None }
     }
 }

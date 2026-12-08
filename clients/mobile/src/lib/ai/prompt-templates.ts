@@ -480,7 +480,7 @@ export function buildDynamicContext(params: DynamicContextParams = {}): string {
       l.apps.length > 0 ? `- 应用：${names(l.apps)}` : '',
       l.sites.length > 0 ? `- 网站：${names(l.sites)}` : '',
       `到现在拦了 ${l.interceptCount} 次。${l.stopRequested ? '主人已经申请结束，在等冷却。' : ''}`,
-      '带「灰」的不直接拦，交给判断模型看当时在做什么。主人说哪个应用或网站打不开时，先看是不是这个锁拦的，照实说；你不能替主人解锁，也不要劝主人绕过它。',
+      '带「灰」的不直接拦，交给判断模型看当时在做什么。主人说哪个应用或网站打不开时，先看是不是这个锁拦的，照实说；你不能替主人解锁，也不要劝主人绕过它。主人说了正当理由要临时用其中一样，可以用 OpenSidePath 开小道。',
     ]
     sections.push(`# 电脑上现在的锁\n${lines.filter(Boolean).join('\n')}`)
   }

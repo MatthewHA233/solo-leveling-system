@@ -1,0 +1,11 @@
+/* 协议志 · 复盘（ReviewView.tsx）：一行一条，时间在左；颜色只给判断结果那个小字 */
+.rv-root { height: 100%; box-sizing: border-box; }
+.rv-empty { font-size: 12.5px; color: var(--ti-text-faint); padding: 2px 0; }
+.rv-row { display: flex; align-items: baseline; gap: 12px; padding: 6px 0; border-bottom: 1px solid rgba(0, 0, 0, 0.55); box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03); font-size: 13px; color: var(--ti-text); }
+.rv-row[data-quiet="1"] { color: var(--ti-text-dim); }
+.rv-time { flex-shrink: 0; width: 86px; font-family: var(--ti-font-mono); font-size: 12px; color: var(--ti-text-muted); }
+.rv-mark { flex-shrink: 0; width: 44px; font-size: 12px; font-weight: 700; color: var(--ti-text-dim); }
+.rv-mark[data-verdict="on"] { color: var(--ti-ok); }
+.rv-mark[data-verdict="off"] { color: var(--ti-led-hi); }
+.rv-body { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.55; }
+.rv-reason { font-size: 12.5px; color: var(--ti-text-dim); margin-top: 2px; }

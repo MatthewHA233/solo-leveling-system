@@ -79,6 +79,9 @@ pub struct AllowEntry {
     /// 灰色项自己的初衷（监督规则里「智能弹性 AI 管控」写的那句）；空 = 按这一局的用意判
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub intent: String,
+    /// 这一项是开着的小道带来的（protocol_pass.rs）：小道的 id。小道收回时照它找回这一项
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -142,6 +145,11 @@ pub struct SessionRules {
     /// 盖满屏幕的锁屏（lock_screen.rs）：监督规则「锁屏」强度又选了白名单时开的局
     #[serde(default)]
     pub cover: bool,
+    /// 不许开小道的应用 / 网站（监督规则的名单里主人标了「硬」的）
+    #[serde(default)]
+    pub hard_apps: Vec<String>,
+    #[serde(default)]
+    pub hard_sites: Vec<String>,
 }
 
 fn block_mode() -> LockMode {
@@ -169,6 +177,11 @@ pub struct IslandLockWant {
     pub sites: Vec<AllowEntry>,
     /// 到这个时刻自动解开（本地时间 YYYY-MM-DD HH:MM:SS）；不给 = 做完才解开
     pub end_at: Option<String>,
+    /// 不许开小道的应用 / 网站
+    #[serde(default)]
+    pub hard_apps: Vec<String>,
+    #[serde(default)]
+    pub hard_sites: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -206,6 +219,23 @@ pub struct ProtocolJudgment {
     /// none / warn = 提醒了 / squeeze = 收起了窗口
     pub action: String,
 }
+
+/// 某天的一次判断，带着是哪一局的
+#[derive(Debug, Serialize)]
+pub struct DayJudgment {
+    pub at: String,
+    pub app: String,
+    pub host: Option<String>,
+    pub title: String,
+    pub choice: String,
+    pub confidence: f64,
+    pub verdict: String,
+    /// none / warn 提醒了 / squeeze 收起了窗口 / ask 小道跑偏、让 Fairy 去问 / close 小道收回
+    pub action: String,
+    pub session_name: String,
+}
+
+const DAY_JUDGMENT_LIMIT: i64 = 500;
 
 pub struct NewJudgment<'a> {
     pub session_id: &'a str,
@@ -316,7 +346,8 @@ pub(crate) fn init_protocol_tables(conn: &Connection) -> Result<(), String> {
     "#).map_err(|e| format!("创建协议表失败: {}", e))?;
     crate::protocol_charter::init_charter_tables(conn)?;
     crate::watch_rules::init_watch_tables(conn)?;
-    crate::watch_usage::init_usage_table(conn)
+    crate::watch_usage::init_usage_table(conn)?;
+    crate::protocol_pass::init_pass_table(conn)
 }
 
 // ── 应用分类：一个应用（exe 名）挂哪几个活动标签 ──
@@ -400,7 +431,7 @@ impl Database {
 
 // ── 时间 ──
 
-fn now() -> NaiveDateTime {
+pub(crate) fn now() -> NaiveDateTime {
     Local::now().naive_local()
 }
 
@@ -441,7 +472,7 @@ fn clean_entries(list: Vec<AllowEntry>) -> Result<Vec<AllowEntry>, String> {
             return Err(format!("白名单单项最长 {RULE_MAX_CHARS} 字"));
         }
         if seen.insert(rule.to_lowercase()) {
-            out.push(AllowEntry { rule: rule.to_string(), gray: entry.gray, intent: entry.intent.trim().to_string() });
+            out.push(AllowEntry { rule: rule.to_string(), gray: entry.gray, intent: entry.intent.trim().to_string(), pass: None });
         }
     }
     Ok(out)
@@ -519,7 +550,7 @@ fn get_protocol(conn: &Connection, id: &str) -> Result<Option<Protocol>, String>
     .map_err(|e| e.to_string())
 }
 
-fn get_session(conn: &Connection, id: &str) -> Result<Option<ProtocolSession>, String> {
+pub(crate) fn get_session(conn: &Connection, id: &str) -> Result<Option<ProtocolSession>, String> {
     conn.query_row(
         &format!("SELECT {SESSION_COLUMNS} FROM protocol_sessions s WHERE s.id = ?1"),
         params![id],
@@ -529,7 +560,7 @@ fn get_session(conn: &Connection, id: &str) -> Result<Option<ProtocolSession>, S
     .map_err(|e| e.to_string())
 }
 
-fn current_session(conn: &Connection) -> Result<Option<ProtocolSession>, String> {
+pub(crate) fn current_session(conn: &Connection) -> Result<Option<ProtocolSession>, String> {
     conn.query_row(
         &format!(
             "SELECT {SESSION_COLUMNS} FROM protocol_sessions s
@@ -548,7 +579,8 @@ fn end_session(conn: &Connection, id: &str, reason: &str, ended_at: &str) -> Res
         params![id, ended_at, reason],
     )
     .map_err(|e| e.to_string())?;
-    Ok(())
+    // 这一局开着的小道跟着收掉
+    crate::protocol_pass::close_for_session(conn, id, ended_at)
 }
 
 // ── 协议 CRUD / 开局 / 结束 ──
@@ -669,6 +701,8 @@ impl Database {
             mode: LockMode::Allow,
             source_rev: String::new(),
             cover: false,
+            hard_apps: Vec::new(),
+            hard_sites: Vec::new(),
         };
         let rules_json = serde_json::to_string(&rules).map_err(|e| e.to_string())?;
         let id = Uuid::new_v4().to_string();
@@ -777,6 +811,8 @@ impl Database {
             mode: want.mode,
             source_rev: want.rev,
             cover: want.cover,
+            hard_apps: want.hard_apps,
+            hard_sites: want.hard_sites,
         };
         let rules_json = serde_json::to_string(&rules).map_err(|e| e.to_string())?;
         let id = Uuid::new_v4().to_string();
@@ -902,6 +938,34 @@ impl Database {
             })
             .map_err(|e| e.to_string())?;
         Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    /// 某天各局的判断记录，最近的在前（复盘用）
+    pub async fn protocol_judgments_for_date(&self, date: &str) -> Result<Vec<DayJudgment>, String> {
+        let conn = self.conn.lock().await;
+        let mut stmt = conn
+            .prepare(
+                "SELECT j.at, j.app, j.host, j.title, j.choice, j.confidence, j.verdict, j.action, COALESCE(s.protocol_name, '')
+                 FROM protocol_judgments j LEFT JOIN protocol_sessions s ON s.id = j.session_id
+                 WHERE substr(j.at, 1, 10) = ?1 ORDER BY j.at DESC LIMIT ?2",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![date, DAY_JUDGMENT_LIMIT], |r| {
+                Ok(DayJudgment {
+                    at: r.get(0)?,
+                    app: r.get(1)?,
+                    host: r.get(2)?,
+                    title: r.get(3)?,
+                    choice: r.get(4)?,
+                    confidence: r.get(5)?,
+                    verdict: r.get(6)?,
+                    action: r.get(7)?,
+                    session_name: r.get(8)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
     }
 
     pub async fn protocol_intercepts(&self, session_id: &str) -> Result<Vec<ProtocolIntercept>, String> {

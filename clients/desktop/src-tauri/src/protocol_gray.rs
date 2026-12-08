@@ -10,13 +10,17 @@
 //   · 有把握的「娱乐」连续 2 次 → 轻声提醒；连续 4 次起 → 把这个窗口最小化（收紧）
 //     判成「直接服务」清零；没把握的、「沾边」的不加不减；离开灰色内容也清零。单次判断绝不惩罚
 //   · 每次判断都记进 protocol_judgments（复盘用）
+//   · 开着小道的那一项（protocol_pass.rs）另算：判断标准是开小道时的理由，不提醒也不收窗口；
+//     有把握是跑偏的第 1 次 → 发事件给前端，让 Fairy 来问主人是不是判断错了；连着 PASS_CLOSE_AT 次 → 收回小道
 //   只有灰色条目在前台时，窗口 / 网页标题才会发出去；独立于拦截循环跑，网络慢也不耽误拦截
 // ══════════════════════════════════════════════
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tauri::AppHandle;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter};
 
 use crate::db::Database;
 use crate::focus_lock;
@@ -34,6 +38,20 @@ const SHOT_SIDE: u32 = 768;
 const SHOT_QUALITY: u8 = 80;
 const WARN_AT: u32 = 2;
 const SQUEEZE_AT: u32 = 4;
+/// 小道：连着几次有把握的跑偏就收回（第 1 次先让 Fairy 问）
+const PASS_CLOSE_AT: u32 = 4;
+/// 小道跑偏了 / 被收回了，前端据此让 Fairy 开口（lib/protocol-pass.ts）
+pub const PASS_EVENT: &str = "protocol:pass-event";
+
+#[derive(Clone, Serialize)]
+struct PassEvent<'a> {
+    /// drift = 看起来跑偏了，去问主人 / closed = 连着跑偏，已经收回
+    kind: &'a str,
+    pass_id: &'a str,
+    target: &'a str,
+    reason: &'a str,
+    title: &'a str,
+}
 /// 扩展上报的标签页只在前台是这些浏览器时才有意义
 pub(crate) const BROWSERS: &[&str] = &["chrome.exe", "msedge.exe"];
 
@@ -44,6 +62,15 @@ struct GrayTarget {
     host: Option<String>,
     /// 命中的那一项自己的初衷（空 = 按这一局的用意）
     intent: String,
+    /// 这一项是开着的小道：小道的 id
+    pass: Option<String>,
+}
+
+/// 名单里一项灰色的
+struct GrayEntry {
+    rule: String,
+    intent: String,
+    pass: Option<String>,
 }
 
 impl GrayTarget {
@@ -118,9 +145,12 @@ struct GrayJudge {
     session_id: String,
     protocol_name: String,
     intent: String,
-    /// （规则, 这一项的初衷）
-    gray_apps: Vec<(String, String)>,
-    gray_sites: Vec<(String, String)>,
+    gray_apps: Vec<GrayEntry>,
+    gray_sites: Vec<GrayEntry>,
+    /// 这一份状态是照哪一版规则建的（开 / 收小道会改规则，见 protocol_pass::rev）
+    pass_rev: u64,
+    /// 各条小道连着跑偏了几次
+    pass_streaks: HashMap<String, u32>,
     last_call: Option<Instant>,
     last_key: Option<String>,
     key_judged_at: Option<Instant>,
@@ -131,7 +161,10 @@ struct GrayJudge {
 impl GrayJudge {
     fn for_session(s: &ProtocolSession) -> Self {
         let grays = |list: &[crate::protocol::AllowEntry]| {
-            list.iter().filter(|e| e.gray).map(|e| (e.rule.clone(), e.intent.clone())).collect()
+            list.iter()
+                .filter(|e| e.gray)
+                .map(|e| GrayEntry { rule: e.rule.clone(), intent: e.intent.clone(), pass: e.pass.clone() })
+                .collect()
         };
         Self {
             session_id: s.id.clone(),
@@ -139,6 +172,8 @@ impl GrayJudge {
             intent: if s.rules.intent.trim().is_empty() { s.protocol_name.clone() } else { s.rules.intent.clone() },
             gray_apps: grays(&s.rules.apps),
             gray_sites: grays(&s.rules.sites),
+            pass_rev: crate::protocol_pass::rev(),
+            pass_streaks: HashMap::new(),
             last_call: None,
             last_key: None,
             key_judged_at: None,
@@ -152,6 +187,49 @@ impl GrayJudge {
         if target.intent.trim().is_empty() { &self.intent } else { &target.intent }
     }
 
+    /// 开着小道的那一项判完以后：记跑偏、该问就让 Fairy 问、连着跑偏就收回。返回记进判断记录的 action
+    async fn apply_pass(&mut self, db: &Database, app: &AppHandle, target: &GrayTarget, pass_id: &str, verdict: &str) -> &'static str {
+        let streak = self.pass_streaks.entry(pass_id.to_string()).or_insert(0);
+        match verdict {
+            "off" => *streak += 1,
+            "on" => *streak = 0,
+            _ => {}
+        }
+        let streak = *streak;
+        if verdict != "off" {
+            return "none";
+        }
+        if let Err(e) = db.protocol_pass_drifted(pass_id).await {
+            log::warn!("[ProtocolGray] 记小道跑偏失败: {e}");
+        }
+        let name = target.host.as_deref().unwrap_or(&target.app);
+        let event = |kind: &'static str| {
+            let payload = PassEvent { kind, pass_id, target: name, reason: &target.intent, title: &target.title };
+            if let Err(e) = app.emit(PASS_EVENT, payload) {
+                log::warn!("[ProtocolGray] 通知前端小道的情况失败: {e}");
+            }
+        };
+        if streak >= PASS_CLOSE_AT {
+            match db.protocol_pass_close(pass_id, "drift").await {
+                Ok((_, session)) => {
+                    if let Some(s) = &session {
+                        crate::protocol_watch::apply_session(Some(s));
+                    }
+                    crate::protocol_watch::notify_changed(app);
+                    notify(app, "协议 · 小道收回了", &format!("「{}」连续几次看起来都不在「{}」上", target.title, target.intent));
+                    event("closed");
+                }
+                Err(e) => log::warn!("[ProtocolGray] 收回小道失败: {e}"),
+            }
+            return "close";
+        }
+        if streak == 1 {
+            event("drift");
+            return "ask";
+        }
+        "none"
+    }
+
     fn has_grays(&self) -> bool {
         !self.gray_apps.is_empty() || !self.gray_sites.is_empty()
     }
@@ -163,15 +241,15 @@ impl GrayJudge {
                 if let Ok(url) = url::Url::parse(&tab.url) {
                     let host = url.host_str().unwrap_or("").to_lowercase();
                     let host_path = format!("{host}{}{}", url.path(), url.query().map(|q| format!("?{q}")).unwrap_or_default()).to_lowercase();
-                    if let Some((_, intent)) = self.gray_sites.iter().find(|(r, _)| site_matches(r, &host, &host_path)) {
+                    if let Some(e) = self.gray_sites.iter().find(|e| site_matches(&e.rule, &host, &host_path)) {
                         let title = if tab.title.is_empty() { fg.title } else { tab.title };
-                        return Some(GrayTarget { app: fg.app, title, host: Some(host), intent: intent.clone() });
+                        return Some(GrayTarget { app: fg.app, title, host: Some(host), intent: e.intent.clone(), pass: e.pass.clone() });
                     }
                 }
             }
         }
-        let (_, intent) = self.gray_apps.iter().find(|(r, _)| app_matches(r, &fg.app, &fg.title))?;
-        Some(GrayTarget { intent: intent.clone(), app: fg.app, title: fg.title, host: None })
+        let e = self.gray_apps.iter().find(|e| app_matches(&e.rule, &fg.app, &fg.title))?;
+        Some(GrayTarget { intent: e.intent.clone(), pass: e.pass.clone(), app: fg.app, title: fg.title, host: None })
     }
 
     async fn tick(&mut self, db: &Database, app: &AppHandle) {
@@ -230,14 +308,23 @@ impl GrayJudge {
             (true, RELATION_OFF_TASK) => "off",
             _ => "unsure",
         };
-        match verdict {
-            "off" => self.off_streak += 1,
-            "on" => self.off_streak = 0,
-            _ => {}
+        // 小道另算：不动这一局的连续计数，不提醒也不收窗口
+        let pass_action = match target.pass.as_deref() {
+            Some(pass_id) => Some(self.apply_pass(db, app, target, pass_id, verdict).await),
+            None => None,
+        };
+        if pass_action.is_none() {
+            match verdict {
+                "off" => self.off_streak += 1,
+                "on" => self.off_streak = 0,
+                _ => {}
+            }
         }
 
         let mut action = "none";
-        if verdict == "off" && self.off_streak >= SQUEEZE_AT {
+        if let Some(a) = pass_action {
+            action = a;
+        } else if verdict == "off" && self.off_streak >= SQUEEZE_AT {
             if focus_lock::minimize_foreground_app(&target.app) {
                 action = "squeeze";
                 notify(app, "协议 · 先收起来了", &format!("「{}」连续几次看起来都和「{}」无关", target.title, self.intent_for(target)));
@@ -316,7 +403,9 @@ pub fn spawn_gray_judge(db: Arc<Database>, app: Arc<AppHandle>) {
                 judge = None;
                 continue;
             };
-            if judge.as_ref().map(|j| j.session_id.as_str()) != Some(rules.session_id.as_str()) {
+            // 换了局、或者开 / 收了小道（规则变了）：重读这一局
+            let stale = judge.as_ref().map_or(true, |j| j.session_id != rules.session_id || j.pass_rev != crate::protocol_pass::rev());
+            if stale {
                 judge = match db.protocol_session_current().await {
                     Ok(Some(s)) if s.id == rules.session_id => Some(GrayJudge::for_session(&s)),
                     _ => None,

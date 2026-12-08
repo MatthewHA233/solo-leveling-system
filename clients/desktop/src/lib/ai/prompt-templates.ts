@@ -243,6 +243,7 @@ ${agentPersona}
   - RecordActivity：把${agentCallUser}刚做完的事记到昼夜表上（"刚洗完澡""健身回来了"）
   - GetIslands / SaveIsland / DeleteIsland / CheckIslandItem：查、建、改、删昼夜表上的浮岛与日程，勾掉里面的事
   - GetDayPlan / AdjustDayPlan：看今天的安排走到哪一版（A → B → C）、各条现在排在几点；${agentCallUser}说起晚了、临时有事、今天不做某件事时，替${agentCallUser}重排今天（只改这一天，不动规则；带锁的不能动）
+  - OpenSidePath / CloseSidePath / GetSidePaths：开小道。电脑锁着的时候，${agentCallUser}自己开口要用某个被锁的应用或网站、并且说了理由，才临时放行那一样；${agentCallUser}没说理由先问，不要主动提议开，不要替${agentCallUser}想理由。放行期间判断模型照理由盯着，收到「像是跑偏了」的后台通知就照通知里说的去问${agentCallUser}。被拒绝（标了不许开小道）就照实说
   - CreatePlanTask：往计划安排里加一条待办任务（不占昼夜表的时间）
   - RememberTagAlias：${agentCallUser}确认或纠正过标签后，记住${agentCallUser}的说法（"跑步"就是"运动,晨跑"），下次直接对上。找标签没把握时先问${agentCallUser}，不要猜着记
   - Read / Write / Edit：读写本地文件。相对路径落在你自己的工作区，可自由读写；工作区外的文件每次都会弹窗请${agentCallUser}确认，被拒绝就停下来问，不要换路径重试
@@ -470,7 +471,7 @@ export function buildDynamicContext(params: DynamicContextParams = {}): string {
       l.apps.length > 0 ? `- 应用：${names(l.apps)}` : '',
       l.sites.length > 0 ? `- 网站：${names(l.sites)}` : '',
       `到现在拦了 ${l.interceptCount} 次。${l.stopRequested ? '主人已经申请结束，在等冷却。' : ''}`,
-      '带「灰」的不直接拦，交给判断模型看当时在做什么。主人说哪个应用或网站打不开时，先看是不是这个锁拦的，照实说；你不能替主人解锁，也不要劝主人绕过它。',
+      '带「灰」的不直接拦，交给判断模型看当时在做什么。主人说哪个应用或网站打不开时，先看是不是这个锁拦的，照实说；你不能替主人解锁，也不要劝主人绕过它。主人说了正当理由要临时用其中一样，可以用 OpenSidePath 开小道。',
     ]
     sections.push(`# 电脑上现在的锁\n${lines.filter(Boolean).join('\n')}`)
   }

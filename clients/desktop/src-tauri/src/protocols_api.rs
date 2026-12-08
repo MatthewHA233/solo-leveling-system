@@ -20,6 +20,10 @@
 //   GET    /api/protocol-sessions/{id}/intercepts   这一局的拦截记录
 //   GET    /api/protocol-sessions/{id}/judgments    这一局灰色地带的 AI 判断记录
 //   GET    /api/protocol-app-usage?days=7           最近常用应用（白名单候选）
+//   POST   /api/protocol-passes                     开小道 { target, reason, kind? }（只限本机；规则见 protocol_pass.rs）
+//   POST   /api/protocol-passes/{id}/close          收回小道（只限本机）
+//   GET    /api/protocol-passes?date=YYYY-MM-DD     某天开过的小道；不带 date = 现在还开着的
+//   GET    /api/protocol-judgments?date=YYYY-MM-DD  某天各局的灰色地带判断记录（复盘用）
 //   POST   /api/island-lock/sync                    浮岛 / 日程的锁对齐到此刻想要的 { want: {...} | null }
 //   GET    /api/protocol-genesis                    最近一次开局（两份清单 / 回应 / 金字塔 / 年表；没开过 = null）
 //   PUT    /api/protocol-genesis                    存开局 { id?, doc }（给了 id 覆盖，没给新开一份）
@@ -39,9 +43,10 @@ use serde::Deserialize;
 use crate::api::{ApiResponse, ApiState};
 use crate::jev::{self, ChoiceOutcome, JevConfigView, UpdateJevConfigRequest};
 use crate::protocol::{
-    AppTagLink, AppUsage, CreateProtocolRequest, SetAppTagsRequest, IslandLockSyncRequest, IslandLockSyncResult, Protocol, ProtocolIntercept, ProtocolJudgment,
+    AppTagLink, AppUsage, CreateProtocolRequest, DayJudgment, SetAppTagsRequest, IslandLockSyncRequest, IslandLockSyncResult, Protocol, ProtocolIntercept, ProtocolJudgment,
     ProtocolSession, StartSessionRequest, UpdateProtocolRequest,
 };
+use crate::protocol_pass::{OpenPassRequest, ProtocolPass};
 use crate::protocol_charter::{CharterVersion, CharterView, SaveCharterRequest};
 use crate::protocol_genesis::Genesis;
 use crate::protocol_watch::{apply_session, notify_changed};
@@ -73,6 +78,9 @@ pub fn routes() -> Router<ApiState> {
         .route("/api/protocol-sessions", get(sessions_for_date))
         .route("/api/protocol-sessions/{id}/intercepts", get(intercepts))
         .route("/api/protocol-sessions/{id}/judgments", get(judgments))
+        .route("/api/protocol-passes", get(passes).post(pass_open))
+        .route("/api/protocol-passes/{id}/close", post(pass_close))
+        .route("/api/protocol-judgments", get(judgments_for_date))
         .route("/api/protocol-app-usage", get(app_usage))
         .route("/api/app-tags", get(app_tags).put(app_tags_set))
         .route("/api/island-lock/sync", post(island_lock_sync))
@@ -280,6 +288,36 @@ async fn island_lock_sync(
         }
     }
     reply(result)
+}
+
+#[derive(Deserialize)]
+struct OptionalDateQuery {
+    date: Option<String>,
+}
+
+async fn passes(State(state): State<ApiState>, Query(q): Query<OptionalDateQuery>) -> Json<ApiResponse<Vec<ProtocolPass>>> {
+    reply(state.db.protocol_passes(q.date.as_deref()).await)
+}
+
+async fn pass_open(State(state): State<ApiState>, Json(req): Json<OpenPassRequest>) -> Json<ApiResponse<ProtocolPass>> {
+    let result = state.db.protocol_pass_open(req).await;
+    if let Ok((_, session)) = &result {
+        session_changed(&state, session);
+    }
+    reply(result.map(|(pass, _)| pass))
+}
+
+async fn pass_close(State(state): State<ApiState>, Path(id): Path<String>) -> Json<ApiResponse<ProtocolPass>> {
+    let result = state.db.protocol_pass_close(&id, "fairy").await;
+    if let Ok((_, Some(session))) = &result {
+        session_changed(&state, session);
+    }
+    reply(result.map(|(pass, _)| pass))
+}
+
+async fn judgments_for_date(State(state): State<ApiState>, Query(q): Query<OptionalDateQuery>) -> Json<ApiResponse<Vec<DayJudgment>>> {
+    let date = q.date.unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
+    reply(state.db.protocol_judgments_for_date(&date).await)
 }
 
 async fn genesis_latest(State(state): State<ApiState>) -> Json<ApiResponse<Option<Genesis>>> {
