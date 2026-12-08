@@ -44,7 +44,7 @@ export const getThoughtCards: Tool = {
     function: {
       name: 'GetThoughtCards',
       description:
-        '查询主人的想法卡片（主人也可能叫它 memo / 想法 / 沉淀 / 卡片，都是同一个东西，存在洪流域里，不是文件）。' +
+        '查询主人的想法卡片（主人也可能叫它 memo / 想法 / 沉淀 / 卡片，都是同一个东西，存在笔记的「想法卡片」里，不是文件）。' +
         '返回每张卡的 card_id、时间、来源、正文与锚点句。' +
         '主人说"改一下我那条想法/memo"时，先用这个找到目标卡，再用 UpdateThoughtCard 修改。' +
         '已知 card_id（如系统提示里"主人当前选中的卡片"）就传 card_id 直查，不要把 id 塞进 keyword。' +
@@ -115,7 +115,7 @@ export const createThoughtCard: Tool = {
     function: {
       name: 'CreateThoughtCard',
       description:
-        '把主人刚说的某段值得长期记的话，主动沉淀成一张想法卡（存进洪流域）。' +
+        '把主人刚说的某段值得长期记的话，主动沉淀成一张想法卡（存进笔记的「想法卡片」）。' +
         '日常聊天里会有后台自动沉淀，但当主人明确要求"帮我记下来 / 总结成想法卡 / 沉淀一下"、' +
         '或主人追问为何没记时，用本工具主动创建。' +
         '正文保持主人的原话风格、贴近原意，不要替换术语或加你的评论。' +

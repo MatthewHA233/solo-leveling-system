@@ -236,7 +236,7 @@ ${agentPersona}
   - GetAppUsageByDay：看某一天（或连着几天）各应用用了多久、挂着哪些活动标签，回顾一天时用
   - ClassifyApps：给应用挂活动标签（一个应用可以挂几个）。你自己分的会标成待确认，分完把分法念给${agentCallUser}听，${agentCallUser}认了再带 confirmed=true；拿不准的先不分
   - TranscribeProgress：看电脑上视频下载 / 转录到哪一步了，${agentCallUser}问「好了吗」时用它照实说，别猜
-  - GetThoughtCards：查询${agentCallUser}的想法卡片（${agentCallUser}也叫它 memo/想法/沉淀，存在洪流域里，不是文件）。已知 card_id 时传 card_id 参数直查，不要塞进 keyword
+  - GetThoughtCards：查询${agentCallUser}的想法卡片（${agentCallUser}也叫它 memo/想法/沉淀，存在笔记的「想法卡片」里，不是文件）。已知 card_id 时传 card_id 参数直查，不要塞进 keyword
   - CreateThoughtCard：主动把${agentCallUser}刚说的值得长期记的话沉淀成想法卡（带锚点句）。${agentCallUser}说"帮我记下来/总结成想法卡/沉淀一下"或追问为何没记时调它。日常另有后台自动沉淀，别重复创建
   - UpdateThoughtCard：修改一张想法卡的正文（先拿到 card_id——系统提示"主人当前选中的卡片"里有就直接用；只改要求改的部分，保持原话风格）
   - GetAnchors：查询锚点句（锚点域地图上的球，分动机/观点/实践三类）

@@ -93,9 +93,19 @@ pub(crate) fn card_sentences(conn: &Connection, card_id: &str, inline: bool) -> 
     } else {
         "SELECT DISTINCT anchor_id, sentence_id FROM note_refs WHERE page_id = ? AND sentence_id <> ''"
     };
-    let pairs: Vec<(String, String)> = conn.prepare(sql).map_err(err)?
+    let mut pairs: Vec<(String, String)> = conn.prepare(sql).map_err(err)?
         .query_map(params![card_id], |row| Ok((row.get(0)?, row.get(1)?))).map_err(err)?
         .filter_map(|r| r.ok()).collect();
+    if inline {
+        // 批注旁边的原文里标的锚点句也算这张卡的：它所在的那一块、它涂过的那几块。
+        //   迁过来的批注都是这样——锚点句标在旁边的原文上，不在批注自己的话里（主人 2026-12-09：「这种应该有锚点句的吧？」）。
+        //   同一块里别的批注自己的话里标的不算。
+        for (anchor_id, sentence_id) in nearby_sentence_refs(conn, card_id)? {
+            if !pairs.iter().any(|(a, s)| *a == anchor_id && *s == sentence_id) {
+                pairs.push((anchor_id, sentence_id));
+            }
+        }
+    }
     for (anchor_id, sentence_id) in pairs {
         if let Some((text, props, title)) = block_of(&anchor_id, &sentence_id)? {
             if text.trim().is_empty() {
@@ -122,6 +132,39 @@ pub(crate) fn card_sentences(conn: &Connection, card_id: &str, inline: bool) -> 
                 }
             }
             None => out.push(CardSentence { id, category, text, anchor_id: None, anchor_title: String::new() }),
+        }
+    }
+    Ok(out)
+}
+
+/// 一条批注所在的那一块、涂过的那几块原文里标着锚点句的地方（批注自己的话里的除外，那些上面已经算过）
+fn nearby_sentence_refs(conn: &Connection, thought_id: &str) -> Result<Vec<(String, String)>, String> {
+    let err = |e: rusqlite::Error| e.to_string();
+    let Some((page_id, block_id, quote_blocks)) = conn.query_row(
+        "SELECT page_id, block_id, quote_blocks FROM note_thoughts WHERE id = ? AND deleted_at IS NULL",
+        params![thought_id],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
+    ).optional().map_err(err)? else {
+        return Ok(Vec::new());
+    };
+    let mut blocks = vec![block_id];
+    for b in serde_json::from_str::<Vec<String>>(&quote_blocks).unwrap_or_default() {
+        if !blocks.contains(&b) {
+            blocks.push(b);
+        }
+    }
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT anchor_id, sentence_id FROM note_refs
+         WHERE page_id = ? AND block_id = ? AND sentence_id <> '' AND thought_id = ''",
+    ).map_err(err)?;
+    let mut out: Vec<(String, String)> = Vec::new();
+    for block in &blocks {
+        let rows = stmt.query_map(params![page_id, block], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .map_err(err)?;
+        for pair in rows.filter_map(|r| r.ok()) {
+            if !out.contains(&pair) {
+                out.push(pair);
+            }
         }
     }
     Ok(out)
@@ -271,5 +314,31 @@ mod tests {
         let b = "图书馆每年会把旧书清出来卖，一本两块钱，这个我之前真不知道";
         assert!(similarity(a, b) >= DUPLICATE_SIMILARITY);
         assert!(similarity(a, "今天记录了三个里程碑，焦虑少了一大半") < DUPLICATE_SIMILARITY);
+    }
+
+    /// 批注卡片带上它旁边原文里标的锚点句；同一块里别的批注自己话里标的不算
+    #[test]
+    fn annotation_card_takes_sentences_marked_beside_it() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE note_pages (id TEXT PRIMARY KEY, title TEXT NOT NULL, deleted_at TEXT);
+             CREATE TABLE note_blocks (page_id TEXT, id TEXT, type TEXT, text TEXT, props TEXT);
+             CREATE TABLE note_thoughts (id TEXT PRIMARY KEY, page_id TEXT, block_id TEXT, text TEXT, quote TEXT,
+               quote_blocks TEXT, created_at TEXT, updated_at TEXT, deleted_at TEXT);
+             CREATE TABLE note_refs (page_id TEXT, block_id TEXT, anchor_id TEXT, sentence_id TEXT, thought_id TEXT,
+               count INTEGER, created_at TEXT);
+             INSERT INTO note_pages VALUES ('anc', '慢慢来', NULL);
+             INSERT INTO note_blocks VALUES ('anc', 's1', 'anchorSentence', '每天只推进一小步', '{\"category\":\"practice\"}');
+             INSERT INTO note_blocks VALUES ('anc', 's2', 'anchorSentence', '别人批注里的句子', '{}');
+             INSERT INTO note_blocks VALUES ('anc', 's3', 'anchorSentence', '涂过的另一块里的句子', '{}');
+             INSERT INTO note_thoughts VALUES ('t1', 'ctx', 'b1', '我的话', '', '[\"b2\"]', '', '', NULL);
+             INSERT INTO note_refs VALUES ('ctx', 'b1', 'anc', 's1', '', 1, '');
+             INSERT INTO note_refs VALUES ('ctx', 'b1', 'anc', 's2', 't-other', 1, '');
+             INSERT INTO note_refs VALUES ('ctx', 'b2', 'anc', 's3', '', 1, '');
+             INSERT INTO note_refs VALUES ('ctx', 'b9', 'anc', 's2', '', 1, '');",
+        ).unwrap();
+        init_tables(&conn).unwrap();
+        let got: Vec<String> = card_sentences(&conn, "t1", true).unwrap().into_iter().map(|s| s.text).collect();
+        assert_eq!(got, vec!["每天只推进一小步".to_string(), "涂过的另一块里的句子".to_string()]);
     }
 }

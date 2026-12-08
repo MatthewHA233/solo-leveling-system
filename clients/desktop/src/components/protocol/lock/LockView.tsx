@@ -113,6 +113,7 @@ export default function LockView({ palette, focus = null }: LockViewProps) {
             protocol={selected}
             palette={palette}
             startInEdit={selected.id === createdId}
+            live={session?.protocolId === selected.id}
             onUpdate={data.update}
             onRemove={remove}
           />
