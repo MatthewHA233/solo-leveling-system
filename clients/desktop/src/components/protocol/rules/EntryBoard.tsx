@@ -135,7 +135,12 @@ export default function EntryBoard({ entries, mode, palette, onChange }: {
       {opened && (
         <div className="wr-under">
           <div className="wr-under-title">{label(opened)} 的限制<span className="pl-hint">　都不填 = {mode === 'block' ? '禁止使用' : '不限制'}</span></div>
-          <LimitsForm key={keyOf(opened)} limits={opened.limits} onChange={(limits) => setLimits(opened, limits)} />
+          <LimitsForm
+            key={keyOf(opened)}
+            limits={opened.limits}
+            app={opened.kind === 'app' ? opened.target : undefined}
+            onChange={(limits) => setLimits(opened, limits)}
+          />
         </div>
       )}
 

@@ -114,13 +114,6 @@ export function normalizeSiteInput(raw: string): string {
   return s.replace(/\/+$/, '')
 }
 
-/** 灰色地带那道题的选项（和后端 jev.rs 的 RELATION_CRITERIA 对应） */
-export const RELATION_LABELS: Readonly<Record<string, string>> = {
-  on_task: '直接服务于用意',
-  adjacent: '沾边但偏放松',
-  off_task: '娱乐，和用意无关',
-}
-
 /** 模型库里推荐的决策模型（种子见 src-tauri/src/jev.rs）的显示名；别的模型直接显示 id */
 const DECISION_MODEL_NAMES: Readonly<Record<string, string>> = {
   'microsoft/microsoft-decision-1': 'Microsoft Decision-1',

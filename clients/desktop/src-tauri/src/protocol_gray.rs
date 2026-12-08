@@ -1,6 +1,7 @@
 // ══════════════════════════════════════════════
 // 协议志 · 灰色地带的实时判断（决策模型，见 jev.rs；用哪个模型看模型库的 protocol_gray 绑定）
-//   白名单里标「灰」的条目在前台时，按协议用意问 Jev「这段内容和用意的关系」：
+//   灰色条目（监督规则里交给「智能弹性 AI 管控」的、浮岛锁里标灰的）在前台时，问 Jev「这段内容和初衷的关系」：
+//   · 初衷按前台命中的那一项：监督规则那一项写的那句（几条规则都管它就几句一起）；那一项没写，按这一局的用意
 //   · 先按标题判（protocol_gray）；标题判下来没把握，再截当前窗口看图判一次（protocol_gray_vision），用看图的结果
 //     （截图只在灰色条目在前台时截、只在内存里、不落盘；图片放在 state 的 content parts 里，见 jev::DecideState）
 //   · 标题一变就判；同一标题每 60 秒复判一次；任意两次至少隔 10 秒（省钱、不刷屏）
@@ -41,6 +42,8 @@ struct GrayTarget {
     app: String,
     title: String,
     host: Option<String>,
+    /// 命中的那一项自己的初衷（空 = 按这一局的用意）
+    intent: String,
 }
 
 impl GrayTarget {
@@ -115,8 +118,9 @@ struct GrayJudge {
     session_id: String,
     protocol_name: String,
     intent: String,
-    gray_apps: Vec<String>,
-    gray_sites: Vec<String>,
+    /// （规则, 这一项的初衷）
+    gray_apps: Vec<(String, String)>,
+    gray_sites: Vec<(String, String)>,
     last_call: Option<Instant>,
     last_key: Option<String>,
     key_judged_at: Option<Instant>,
@@ -126,7 +130,9 @@ struct GrayJudge {
 
 impl GrayJudge {
     fn for_session(s: &ProtocolSession) -> Self {
-        let grays = |list: &[crate::protocol::AllowEntry]| list.iter().filter(|e| e.gray).map(|e| e.rule.clone()).collect();
+        let grays = |list: &[crate::protocol::AllowEntry]| {
+            list.iter().filter(|e| e.gray).map(|e| (e.rule.clone(), e.intent.clone())).collect()
+        };
         Self {
             session_id: s.id.clone(),
             protocol_name: s.protocol_name.clone(),
@@ -141,6 +147,11 @@ impl GrayJudge {
         }
     }
 
+    /// 这一项按哪句话判：它自己的初衷，没写就按这一局的用意
+    fn intent_for<'a>(&'a self, target: &'a GrayTarget) -> &'a str {
+        if target.intent.trim().is_empty() { &self.intent } else { &target.intent }
+    }
+
     fn has_grays(&self) -> bool {
         !self.gray_apps.is_empty() || !self.gray_sites.is_empty()
     }
@@ -152,17 +163,15 @@ impl GrayJudge {
                 if let Ok(url) = url::Url::parse(&tab.url) {
                     let host = url.host_str().unwrap_or("").to_lowercase();
                     let host_path = format!("{host}{}{}", url.path(), url.query().map(|q| format!("?{q}")).unwrap_or_default()).to_lowercase();
-                    if self.gray_sites.iter().any(|r| site_matches(r, &host, &host_path)) {
+                    if let Some((_, intent)) = self.gray_sites.iter().find(|(r, _)| site_matches(r, &host, &host_path)) {
                         let title = if tab.title.is_empty() { fg.title } else { tab.title };
-                        return Some(GrayTarget { app: fg.app, title, host: Some(host) });
+                        return Some(GrayTarget { app: fg.app, title, host: Some(host), intent: intent.clone() });
                     }
                 }
             }
         }
-        self.gray_apps
-            .iter()
-            .any(|r| app_matches(r, &fg.app, &fg.title))
-            .then(|| GrayTarget { app: fg.app, title: fg.title, host: None })
+        let (_, intent) = self.gray_apps.iter().find(|(r, _)| app_matches(r, &fg.app, &fg.title))?;
+        Some(GrayTarget { intent: intent.clone(), app: fg.app, title: fg.title, host: None })
     }
 
     async fn tick(&mut self, db: &Database, app: &AppHandle) {
@@ -200,7 +209,7 @@ impl GrayJudge {
         self.last_key = Some(key);
         self.key_judged_at = Some(now);
 
-        let state = jev::relation_state(&self.intent, &target.app, &target.describe());
+        let state = jev::relation_state(self.intent_for(&target), &target.app, &target.describe());
         let by_title = match jev::decide_choice(db, jev::FEATURE_GRAY, &cfg, &DecideState::Text(&state), &jev::relation_question()).await {
             Ok(o) => o,
             Err(e) => {
@@ -231,7 +240,7 @@ impl GrayJudge {
         if verdict == "off" && self.off_streak >= SQUEEZE_AT {
             if focus_lock::minimize_foreground_app(&target.app) {
                 action = "squeeze";
-                notify(app, "协议 · 先收起来了", &format!("「{}」连续几次看起来都是娱乐，和「{}」无关", target.title, self.protocol_name));
+                notify(app, "协议 · 先收起来了", &format!("「{}」连续几次看起来都和「{}」无关", target.title, self.intent_for(target)));
             }
         } else if verdict == "off" && self.off_streak == WARN_AT {
             action = "warn";

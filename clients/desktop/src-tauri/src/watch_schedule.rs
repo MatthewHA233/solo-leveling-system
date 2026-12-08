@@ -151,25 +151,46 @@ struct List {
 }
 
 impl List {
-    fn add(&mut self, is_site: bool, rule: String, gray: bool) {
+    /// smart = 交给 AI 管控时那一项的初衷（None = 没交给 AI：黑名单里直接拦，白名单里直接放）
+    fn add(&mut self, is_site: bool, rule: String, smart: Option<&str>) {
         let list = if is_site { &mut self.sites } else { &mut self.apps };
         match list.iter_mut().find(|e| e.rule.eq_ignore_ascii_case(&rule)) {
-            Some(e) => e.gray = e.gray && gray,
-            None => list.push(AllowEntry { rule, gray }),
+            Some(e) => match smart {
+                Some(intent) if e.gray => e.intent = join_intent(&e.intent, intent),
+                // 有一条没交给 AI，就按那一条
+                _ => {
+                    e.gray = false;
+                    e.intent.clear();
+                }
+            },
+            None => list.push(AllowEntry { rule, gray: smart.is_some(), intent: smart.unwrap_or("").trim().to_string() }),
         }
     }
 
-    /// 白名单减去黑名单：黑名单里直接拦的拿掉，交给 AI 的变成灰色
+    /// 白名单减去黑名单：黑名单里直接拦的拿掉，交给 AI 的变成灰色（带上黑名单那一项的初衷）
     fn subtract(&mut self, block: &List) {
         for (mine, theirs) in [(&mut self.apps, &block.apps), (&mut self.sites, &block.sites)] {
             mine.retain(|e| !theirs.iter().any(|b| !b.gray && b.rule.eq_ignore_ascii_case(&e.rule)));
             for e in mine.iter_mut() {
-                if theirs.iter().any(|b| b.gray && b.rule.eq_ignore_ascii_case(&e.rule)) {
+                if let Some(b) = theirs.iter().find(|b| b.gray && b.rule.eq_ignore_ascii_case(&e.rule)) {
+                    e.intent = if e.gray { join_intent(&e.intent, &b.intent) } else { b.intent.clone() };
                     e.gray = true;
                 }
             }
         }
     }
+}
+
+/// 同一样东西几条规则都交给 AI、初衷不一样：几句都带上，用「；」隔开
+fn join_intent(a: &str, b: &str) -> String {
+    let b = b.trim();
+    if a.is_empty() {
+        return b.to_string();
+    }
+    if b.is_empty() || a.split('；').any(|x| x == b) {
+        return a.to_string();
+    }
+    format!("{a}；{b}")
 }
 
 /// 这一轮算出来的：该开的局、要计数的条目、轻度规则要提醒的
@@ -241,12 +262,12 @@ fn plan_now(conn: &Connection, now: NaiveDateTime) -> Result<Plan, String> {
             if counted && over.is_none() && e.limits.smart.is_none() {
                 continue;
             }
-            let gray = e.limits.smart.is_some() && over.is_none();
-            if gray && intent.is_empty() {
-                intent = e.limits.smart.as_ref().map(|s| s.intent.clone()).unwrap_or_default();
+            let smart = e.limits.smart.as_ref().filter(|_| over.is_none()).map(|s| s.intent.as_str());
+            if intent.is_empty() {
+                intent = smart.unwrap_or("").to_string();
             }
             for (is_site, item) in x.items {
-                block.add(is_site, item, gray);
+                block.add(is_site, item, smart);
             }
         }
 
@@ -262,12 +283,12 @@ fn plan_now(conn: &Connection, now: NaiveDateTime) -> Result<Plan, String> {
                         continue;
                     }
                 }
-                let gray = e.limits.smart.is_some();
-                if gray && intent.is_empty() {
-                    intent = e.limits.smart.as_ref().map(|s| s.intent.clone()).unwrap_or_default();
+                let smart = e.limits.smart.as_ref().map(|s| s.intent.as_str());
+                if intent.is_empty() {
+                    intent = smart.unwrap_or("").to_string();
                 }
                 for (is_site, item) in x.items {
-                    list.add(is_site, item, gray);
+                    list.add(is_site, item, smart);
                 }
             }
             (&ap.id, &ap.updated_at).hash(&mut stamp);
@@ -284,7 +305,7 @@ fn plan_now(conn: &Connection, now: NaiveDateTime) -> Result<Plan, String> {
             // 白名单里有网站：浏览器本身得能打开，网站由扩展按白名单拦
             if !list.sites.is_empty() {
                 for b in BROWSERS {
-                    list.add(false, (*b).to_string(), false);
+                    list.add(false, (*b).to_string(), None);
                 }
             }
             list.subtract(&block);
@@ -299,7 +320,7 @@ fn plan_now(conn: &Connection, now: NaiveDateTime) -> Result<Plan, String> {
         // 盖不盖屏也算版本：没有锁屏那时开的局，升级后换成盖屏的
         ("cover", mode == LockMode::Allow).hash(&mut stamp);
         for e in list.apps.iter().chain(list.sites.iter()) {
-            (&e.rule, e.gray).hash(&mut stamp);
+            (&e.rule, e.gray, &e.intent).hash(&mut stamp);
         }
         IslandLockWant {
             mode,
@@ -432,22 +453,37 @@ mod tests {
     #[test]
     fn block_list_keeps_the_strict_one() {
         let mut l = List::default();
-        l.add(false, "game.exe".into(), true);
-        l.add(false, "GAME.exe".into(), false);
-        assert_eq!(l.apps, vec![AllowEntry { rule: "game.exe".into(), gray: false }], "有一条说直接拦就直接拦");
+        l.add(false, "game.exe".into(), Some("只看攻略"));
+        l.add(false, "GAME.exe".into(), None);
+        assert_eq!(l.apps, vec![entry("game.exe", false, "")], "有一条说直接拦就直接拦");
+    }
+
+    #[test]
+    fn each_gray_item_keeps_its_own_intent() {
+        let mut l = List::default();
+        l.add(true, "video.example.com".into(), Some("只看健身动作"));
+        l.add(false, "reader.exe".into(), Some("只读专业书"));
+        l.add(true, "video.example.com".into(), Some("查资料"));
+        l.add(true, "video.example.com".into(), Some("查资料"));
+        assert_eq!(l.sites, vec![entry("video.example.com", true, "只看健身动作；查资料")], "两条规则的初衷都带上，不重复");
+        assert_eq!(l.apps, vec![entry("reader.exe", true, "只读专业书")]);
     }
 
     #[test]
     fn allow_list_drops_what_is_blocked() {
         let mut allow = List::default();
-        allow.add(false, "notepad.exe".into(), false);
-        allow.add(false, "chrome.exe".into(), false);
-        allow.add(true, "docs.example.com".into(), false);
+        allow.add(false, "notepad.exe".into(), None);
+        allow.add(false, "chrome.exe".into(), None);
+        allow.add(true, "docs.example.com".into(), None);
         let mut block = List::default();
-        block.add(false, "chrome.exe".into(), false);
-        block.add(true, "docs.example.com".into(), true);
+        block.add(false, "chrome.exe".into(), None);
+        block.add(true, "docs.example.com".into(), Some("只查文档"));
         allow.subtract(&block);
-        assert_eq!(allow.apps, vec![AllowEntry { rule: "notepad.exe".into(), gray: false }]);
-        assert_eq!(allow.sites, vec![AllowEntry { rule: "docs.example.com".into(), gray: true }], "交给 AI 的变成灰色");
+        assert_eq!(allow.apps, vec![entry("notepad.exe", false, "")]);
+        assert_eq!(allow.sites, vec![entry("docs.example.com", true, "只查文档")], "交给 AI 的变成灰色，带上那一项的初衷");
+    }
+
+    fn entry(rule: &str, gray: bool, intent: &str) -> AllowEntry {
+        AllowEntry { rule: rule.into(), gray, intent: intent.into() }
     }
 }

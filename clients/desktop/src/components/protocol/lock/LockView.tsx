@@ -8,7 +8,6 @@
 import { useEffect, useState } from 'react'
 import { X } from 'lucide-react'
 import type { ActivityPalette } from '../../../types'
-import JevSettings from './JevSettings'
 import GenesisView from '../genesis/GenesisView'
 import AwakenFilm from '../AwakenFilm'
 import { useAwakenFilmAvailable } from '../use-awaken-film'
@@ -31,7 +30,7 @@ export default function LockView({ palette, focus = null }: LockViewProps) {
   const [pickedId, setPickedId] = useState<string | null>(null)
   /** 局进行中也想改这份协议（下一局生效）：右边换成编辑器 */
   const [editLive, setEditLive] = useState(false)
-  /** 右边换成的工具面板：开局 / 灰色地带的 AI 判断设置 */
+  /** 右边换成的工具面板：开局 */
   const [pickedTool, setPickedTool] = useState<ToolPanel | null>(null)
   const filmAvailable = useAwakenFilmAvailable()
   const [filmOpen, setFilmOpen] = useState(false)
@@ -92,8 +91,6 @@ export default function LockView({ palette, focus = null }: LockViewProps) {
         )}
         {tool === 'genesis' ? (
           <GenesisView filmAvailable={filmAvailable} onOpenFilm={() => setFilmOpen(true)} />
-        ) : tool === 'jev' ? (
-          <JevSettings />
         ) : showSession ? (
           <SessionPanel
             session={session}

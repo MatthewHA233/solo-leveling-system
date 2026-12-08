@@ -1,8 +1,9 @@
 // 监督规则 · 一个条目的限制（可以同时定几样）：连续用多久歇多久、这一段里几次、当天累计多久、当天几次、交给 AI 管控。
-//   数字在失焦时交出去，空 = 不限。
+//   数字在失焦时交出去，空 = 不限。交给 AI 管控时，下面接着是判断模型（SmartJudge：Key、渠道、照这句初衷试判）。
 
 import { useState } from 'react'
 import type { EntryLimits } from '../../../lib/watch-rules-api'
+import SmartJudge from './SmartJudge'
 
 const MINUTES_MAX = 24 * 60
 const TIMES_MAX = 200
@@ -35,7 +36,12 @@ function NumberBox({ value, max, label, onCommit }: {
   )
 }
 
-export default function LimitsForm({ limits, onChange }: { limits: EntryLimits; onChange: (next: EntryLimits) => void }) {
+export default function LimitsForm({ limits, app, onChange }: {
+  limits: EntryLimits
+  /** 这一项是应用时的 exe 名：试判时当前台应用 */
+  app?: string
+  onChange: (next: EntryLimits) => void
+}) {
   // 「连续用」要两个数都有才算数：只填了一个先放在这里，不往外交
   const [streakUse, setStreakUse] = useState(limits.streakUseMin)
   const [streakRest, setStreakRest] = useState(limits.streakRestMin)
@@ -95,6 +101,7 @@ export default function LimitsForm({ limits, onChange }: { limits: EntryLimits; 
           </>
         )}
       </div>
+      {limits.smart && <SmartJudge intent={limits.smart.intent} app={app} />}
     </div>
   )
 }

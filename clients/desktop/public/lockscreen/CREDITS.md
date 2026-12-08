@@ -13,3 +13,4 @@
 | dawn-2.jpg | Jingwei Ke | CC0 | https://commons.wikimedia.org/wiki/File:Morning_Fog_at_Lake_Matheson_(Unsplash).jpg |
 | dawn-3.jpg | Alex Shutin | CC0 | https://commons.wikimedia.org/wiki/File:Lake_Placid,_NY_(Unsplash).jpg |
 | day-1.jpg | Sergei Akulich | CC0 | https://commons.wikimedia.org/wiki/File:Mountains_reflected_in_a_lake_(Unsplash).jpg |
+| dusk-1.jpg | Denise Hoffmeister | CC0 | https://commons.wikimedia.org/wiki/File:Evening_over_a_lake_(Unsplash).jpg |

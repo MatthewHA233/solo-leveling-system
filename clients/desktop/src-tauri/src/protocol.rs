@@ -76,6 +76,9 @@ pub struct AllowEntry {
     /// 灰色地带：放行，但这段时间是学习还是娱乐留给 AI 判断
     #[serde(default)]
     pub gray: bool,
+    /// 灰色项自己的初衷（监督规则里「智能弹性 AI 管控」写的那句）；空 = 按这一局的用意判
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub intent: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -438,7 +441,7 @@ fn clean_entries(list: Vec<AllowEntry>) -> Result<Vec<AllowEntry>, String> {
             return Err(format!("白名单单项最长 {RULE_MAX_CHARS} 字"));
         }
         if seen.insert(rule.to_lowercase()) {
-            out.push(AllowEntry { rule: rule.to_string(), gray: entry.gray });
+            out.push(AllowEntry { rule: rule.to_string(), gray: entry.gray, intent: entry.intent.trim().to_string() });
         }
     }
     Ok(out)

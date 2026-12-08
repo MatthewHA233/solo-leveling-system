@@ -1,11 +1,12 @@
-// 协议志 · 协议左栏：协议列表（进行中的那份亮一颗灯）+ 开局（以终为始）+ 灰色地带的 AI 判断设置 + 新建
+// 协议志 · 协议左栏：协议列表（进行中的那份亮一颗灯）+ 开局（以终为始）+ 新建
+//   灰色地带的判断模型原来在这里单独一页，并进了监督规则「交给 AI 管控」那一项（rules/SmartJudge.tsx）
 
 import { useState } from 'react'
-import { Compass, Plus, ScanEye } from 'lucide-react'
+import { Compass, Plus } from 'lucide-react'
 import type { LockProtocol, LockSession } from '../../../lib/protocol-api'
 
 /** 右边可以换成的工具面板（null = 协议本身） */
-export type ToolPanel = 'genesis' | 'jev'
+export type ToolPanel = 'genesis'
 
 export interface ProtocolListProps {
   readonly protocols: readonly LockProtocol[]
@@ -57,10 +58,6 @@ export default function ProtocolList({ protocols, session, selectedId, onSelect,
         <button type="button" className="pl-row" data-selected={tool === 'genesis' ? '1' : undefined} onClick={() => onOpenTool('genesis')} style={{ width: '100%' }}>
           <Compass size={14} aria-hidden />
           <span className="pl-row-name" style={{ fontWeight: 500 }}>开局 · 以终为始</span>
-        </button>
-        <button type="button" className="pl-row" data-selected={tool === 'jev' ? '1' : undefined} onClick={() => onOpenTool('jev')} style={{ width: '100%' }}>
-          <ScanEye size={14} aria-hidden />
-          <span className="pl-row-name" style={{ fontWeight: 500 }}>灰色地带 · AI 判断</span>
         </button>
       </div>
       <div className="pl-new">

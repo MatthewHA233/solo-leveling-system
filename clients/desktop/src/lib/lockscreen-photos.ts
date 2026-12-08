@@ -20,6 +20,7 @@ export const LOCK_PHOTOS: readonly LockPhoto[] = [
   { file: 'dawn-2.jpg', slot: 'dawn', author: 'Jingwei Ke', license: 'CC0' },
   { file: 'dawn-3.jpg', slot: 'dawn', author: 'Alex Shutin', license: 'CC0' },
   { file: 'day-1.jpg', slot: 'day', author: 'Sergei Akulich', license: 'CC0' },
+  { file: 'dusk-1.jpg', slot: 'dusk', author: 'Denise Hoffmeister', license: 'CC0' },
 ]
 
 /** 几点算哪个时段：夜里 21–5 点、清晨 5–9 点、白天 9–17 点、傍晚 17–21 点（傍晚还没有照片，从全部里挑） */
