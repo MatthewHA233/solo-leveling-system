@@ -791,7 +791,8 @@ impl Database {
             rows.filter_map(|r| r.ok()).collect()
         };
         let quit_this_version = stopped_today.iter().any(|json| {
-            serde_json::from_str::<SessionRules>(json).is_ok_and(|r| r.source_rev == want.rev)
+            // 版本只比「|」前面那段：后面是当天方案挪过以后的时间，挪了不算换了一条规则
+            serde_json::from_str::<SessionRules>(json).is_ok_and(|r| r.source_rev.split('|').next() == want.rev.split('|').next())
         });
         if quit_this_version {
             return Ok(IslandLockSyncResult {

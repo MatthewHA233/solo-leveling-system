@@ -47,7 +47,7 @@ export function pickLockWant(placements: readonly PlannedPlacement[], now: Date,
       islandId: p.island.id,
       name: p.island.rule.name,
       // 被挪过的带上新的开始时刻：时间变了，后端要按新的结束时刻重开
-      rev: p.movedFrom != null || p.shrunkFrom != null ? `${p.island.updatedAt}|${p.start}-${p.end}` : p.island.updatedAt,
+      rev: p.adjusted ? `${p.island.updatedAt}|${p.start}-${p.end}` : p.island.updatedAt,
       intent: lock.intent,
       apps,
       sites: lock.sites,

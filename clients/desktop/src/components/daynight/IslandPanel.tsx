@@ -10,7 +10,7 @@ import type { ActivityPalette } from '../../types'
 import { createIsland, deleteIsland, setIslandCheck, updateIsland } from '../../lib/islands/island-api'
 import { WHOLE_ITEM_ID, describeFallback, describeLock, describePlacementTime, describeRule, islandColor, minuteToHHmm, toDateKey } from '../../lib/islands/island-model'
 import type { Island, IslandKind, IslandRule, PlacementStatus } from '../../lib/islands/island-model'
-import { EMPTY_DAY_PLAN, currentVersion, describeSlip, planLabel } from '../../lib/islands/day-plan'
+import { EMPTY_DAY_PLAN, currentVersion, describeSlip, planLabel, revertToA } from '../../lib/islands/day-plan'
 import type { DayPlan, PlannedPlacement, SlipStat } from '../../lib/islands/day-plan'
 import { saveDayPlan } from '../../lib/islands/day-plan-api'
 import { useConfirm } from '../../hooks/useConfirm'
@@ -68,7 +68,7 @@ function basisNote(p: PlannedPlacement, label: string): string | null {
 const AUTHOR_TEXT = { auto: '自动', fairy: 'Fairy', user: '自己' } as const
 
 /** 这一天的方案：A › B › C，每一版一行原因；可以退回 A（今天不再自动换）、或恢复自动 */
-function PlanStrip({ plan, busy, onSet }: { readonly plan: DayPlan; readonly busy: boolean; readonly onSet: (next: DayPlan) => void }) {
+function PlanStrip({ plan, busy, onSet, onRevert }: { readonly plan: DayPlan; readonly busy: boolean; readonly onSet: (next: DayPlan) => void; readonly onRevert: () => void }) {
   const current = currentVersion(plan)
   if (!current && !plan.autoOff) return null
   return (
@@ -83,8 +83,8 @@ function PlanStrip({ plan, busy, onSet }: { readonly plan: DayPlan; readonly bus
           ))}
         </span>
         {current ? (
-          <Tooltip content="清掉今天换过的各版，照规则原样排；今天不再自动换">
-            <button type="button" className="ti-key" disabled={busy} onClick={() => onSet({ versions: [], autoOff: true })} style={styles.planKey}>退回 A</button>
+          <Tooltip content="清掉今天换过的各版，照规则原样排；今天不再自动换。带锁的那几条留在挪过的位置">
+            <button type="button" className="ti-key" disabled={busy} onClick={onRevert} style={styles.planKey}>退回 A</button>
           </Tooltip>
         ) : (
           <Tooltip content="哪一条到点没做上，再自动往后安排">
@@ -183,7 +183,7 @@ export default function IslandPanel({ selectedDate, palette, islands, placements
           {(error ?? loadError) && <div style={styles.error}>{error ?? loadError}</div>}
 
           <div style={styles.scroll}>
-            <PlanStrip plan={plan} busy={busy} onSet={setPlan} />
+            <PlanStrip plan={plan} busy={busy} onSet={setPlan} onRevert={() => { const d = new Date(); void setPlan(revertToA(plan, placements, d.getHours() * 60 + d.getMinutes())) }} />
             {placements.length === 0 && disabled.length === 0 && (
               <div style={styles.empty}>
                 还没有规则。浮岛跟在某件事后面，比如「睡醒后」「吃完饭两小时后」；日程钉在钟点上，比如「23:30 早睡」。

@@ -300,6 +300,12 @@ async fn passes(State(state): State<ApiState>, Query(q): Query<OptionalDateQuery
 }
 
 async fn pass_open(State(state): State<ApiState>, Json(req): Json<OpenPassRequest>) -> Json<ApiResponse<ProtocolPass>> {
+    // 没人盯着的小道等于直接解锁：判断模型没配好就不开
+    match state.db.jev_config_for(jev::FEATURE_GRAY).await {
+        Ok(cfg) if !cfg.api_key.is_empty() => {}
+        Ok(_) => return reply(Err("判断模型还没填 Key，小道开了没人盯着，不能开".to_string())),
+        Err(e) => return reply(Err(e)),
+    }
     let result = state.db.protocol_pass_open(req).await;
     if let Ok((_, session)) = &result {
         session_changed(&state, session);

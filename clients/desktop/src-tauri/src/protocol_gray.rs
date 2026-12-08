@@ -230,6 +230,25 @@ impl GrayJudge {
         "none"
     }
 
+    /// 同一局因为开 / 收小道重建时，把连续计数带过来：不然随便开一条小道就能把「连着几次」清零。
+    /// 小道自己的计数只在它的理由换了以后清零（主人解释过了，重新数）
+    fn inherit(&mut self, old: &GrayJudge) {
+        if old.session_id != self.session_id {
+            return;
+        }
+        self.off_streak = old.off_streak;
+        self.warned_no_key = old.warned_no_key;
+        let intent_of = |j: &GrayJudge, id: &str| {
+            j.gray_apps.iter().chain(j.gray_sites.iter()).find(|e| e.pass.as_deref() == Some(id)).map(|e| e.intent.clone())
+        };
+        for (id, streak) in &old.pass_streaks {
+            let now = intent_of(self, id);
+            if now.is_some() && now == intent_of(old, id) {
+                self.pass_streaks.insert(id.clone(), *streak);
+            }
+        }
+    }
+
     fn has_grays(&self) -> bool {
         !self.gray_apps.is_empty() || !self.gray_sites.is_empty()
     }
@@ -407,7 +426,13 @@ pub fn spawn_gray_judge(db: Arc<Database>, app: Arc<AppHandle>) {
             let stale = judge.as_ref().map_or(true, |j| j.session_id != rules.session_id || j.pass_rev != crate::protocol_pass::rev());
             if stale {
                 judge = match db.protocol_session_current().await {
-                    Ok(Some(s)) if s.id == rules.session_id => Some(GrayJudge::for_session(&s)),
+                    Ok(Some(s)) if s.id == rules.session_id => {
+                        let mut next = GrayJudge::for_session(&s);
+                        if let Some(old) = &judge {
+                            next.inherit(old);
+                        }
+                        Some(next)
+                    }
                     _ => None,
                 };
             }

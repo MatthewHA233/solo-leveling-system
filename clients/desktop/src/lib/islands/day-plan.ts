@@ -7,11 +7,14 @@
 //   没做上 = 位置是确定的（锚已经记了 / 钉在钟点 / 上一版安排的）、过了结束时刻 MISS_GRACE_MIN 分钟还没勾完
 //     · 位置只是估出来的不算：那件事可能只是还没记
 //     · 带「做完才解开」的锁的不挪：挪走等于把锁松开，它就停在原地等做完
-//   B：没做上的按原来的先后往后放，找此刻之后第一段放得下的空；放不下整段、但放得下「最短」的，压短了放
+//   每一条各算各的，看它今天已经被挪过几次：
+//   第一次没做上（B 的办法）：按原来的先后往后放，找此刻之后第一段放得下的空；放不下整段、但放得下「最短」的，压短了放；
 //      哪儿都放不下：今天放下
-//   C：没做上的里面，不是保底的今天放下；保底的压到「最短」再往后放
-//   自动只走到 C。之后还没做上就停在那儿，不再换；Fairy 和主人可以再出新的一版
-//   退回 A = 清掉这一天的各版，并且今天不再自动换（autoOff）
+//   挪过一次又没做上（C 的办法）：不是保底的今天放下；保底的压到「最短」再往后放
+//   挪过两次还没做上：停在那儿，不再动。Fairy 和主人可以再出新的一版
+//   每出一版方案名往后走一个字母（A → B → C……），一天最多 MAX_VERSIONS 版
+//   退回 A = 清掉这一天的各版，并且今天不再自动换（autoOff）。带锁的那几条被挪过的留在挪过的位置：
+//      退回去它的时间就过了，锁会跟着解开
 // ══════════════════════════════════════════════
 
 import { BLOCK_MINUTES, DAY_MINUTES, minuteToHHmm } from './island-model'
@@ -19,8 +22,8 @@ import type { IslandPlacement, PlacementStatus } from './island-model'
 
 /** 过了结束时刻这么久还没勾完，才算没做上（刚做完还没来得及勾的不算） */
 export const MISS_GRACE_MIN = 10
-/** 自动最多走到第几版（0 = A，1 = B，2 = C） */
-export const AUTO_MAX_SEQ = 2
+/** 同一条一天里自动最多挪几次（第 1 次按 B 的办法，第 2 次按 C 的办法） */
+export const AUTO_MAX_MOVES = 2
 /** 一天最多留几版（Fairy 和主人出的也算） */
 export const MAX_VERSIONS = 8
 
@@ -67,6 +70,8 @@ export interface PlannedPlacement extends IslandPlacement {
   readonly movedFrom: number | null
   /** 被压短过：原来多久 */
   readonly shrunkFrom: number | null
+  /** 这一版给它定了位置或长短（锁据此知道时间是方案定的） */
+  readonly adjusted: boolean
 }
 
 /** 第几版叫什么：0 → A，1 → B…… */
@@ -152,10 +157,10 @@ export function applyDayPlan(placements: readonly IslandPlacement[], plan: DayPl
   return placements
     .map((p): PlannedPlacement => {
       const override = overrides[p.island.id]
-      if (!override) return { ...p, dropped: false, movedFrom: null, shrunkFrom: null }
+      if (!override) return { ...p, dropped: false, movedFrom: null, shrunkFrom: null, adjusted: false }
       const done = p.status === 'done'
       if (override.dropped) {
-        return { ...p, status: done ? 'done' : 'missed', dropped: !done, movedFrom: null, shrunkFrom: null }
+        return { ...p, status: done ? 'done' : 'missed', dropped: !done, movedFrom: null, shrunkFrom: null, adjusted: false }
       }
       const fullDuration = p.island.rule.durationMin
       const start = override.start ?? p.start
@@ -172,6 +177,7 @@ export function applyDayPlan(placements: readonly IslandPlacement[], plan: DayPl
         dropped: false,
         movedFrom: override.start != null && override.start !== p.start ? p.start : null,
         shrunkFrom: duration !== fullDuration ? fullDuration : null,
+        adjusted: true,
       }
     })
     .sort((a, b) => (a.start ?? DAY_MINUTES) - (b.start ?? DAY_MINUTES))
@@ -236,17 +242,24 @@ export interface Replan {
   readonly reason: string
 }
 
-/**
- * 按此刻的情况出下一版。没有哪条没做上、或者自动已经走到头，返回 null。
- * nextSeq = 要出的是第几版（1 = B，2 = C）
- */
+/** 这一条今天已经被改过几次（它的改动和前一版不一样的版数） */
+export function moveCount(plan: DayPlan, islandId: string): number {
+  let count = 0
+  let previous = ''
+  for (const v of plan.versions) {
+    const now = JSON.stringify(v.overrides[islandId] ?? null)
+    if (now !== previous && v.overrides[islandId]) count += 1
+    previous = now
+  }
+  return count
+}
+
+/** 按此刻的情况出下一版。没有哪条要动（没有没做上的、或者都已经挪到头了、或者这一天版数满了），返回 null */
 export function replan(planned: readonly PlannedPlacement[], plan: DayPlan, nowMinute: number): Replan | null {
-  const nextSeq = plan.versions.length + 1
-  if (nextSeq > AUTO_MAX_SEQ) return null
-  const broken = brokenPlacements(planned, nowMinute)
+  if (plan.versions.length >= MAX_VERSIONS) return null
+  const broken = brokenPlacements(planned, nowMinute).filter((p) => moveCount(plan, p.island.id) < AUTO_MAX_MOVES)
   if (broken.length === 0) return null
   const brokenIds = new Set(broken.map((p) => p.island.id))
-  const floorOnly = nextSeq >= AUTO_MAX_SEQ
 
   // 还在后面等着的、正在进行的，占着它们的位置
   const busy: Span[] = planned
@@ -261,6 +274,8 @@ export function replan(planned: readonly PlannedPlacement[], plan: DayPlan, nowM
     const { rule } = p.island
     const name = `「${rule.name}」`
     const min = rule.fallback?.minDurationMin ?? rule.durationMin
+    // 今天已经挪过一次的：只留保底的，压到最短
+    const floorOnly = moveCount(plan, p.island.id) >= 1
     if (floorOnly && !rule.fallback?.keep) {
       overrides[p.island.id] = { start: null, durationMin: null, dropped: true }
       lines.push(`${name}今天放下`)
@@ -315,6 +330,22 @@ export function describeSlip(stat: SlipStat | undefined): string {
   const parts = [stat.moved > 0 ? `${stat.moved} 天往后挪了` : '', stat.dropped > 0 ? `${stat.dropped} 天放下了` : ''].filter(Boolean)
   const hint = stat.moved + stat.dropped >= SLIP_HINT_DAYS ? '，原定的时间可能不合适' : ''
   return `近 ${SLIP_LOOKBACK_DAYS} 天有 ${parts.join('、')}${hint}`
+}
+
+/**
+ * 退回 A：清掉各版，今天不再自动换。带锁、还没做完、被挪过的那几条留在挪过的位置
+ * （退回去它的时间已经过了，锁会跟着解开）
+ */
+export function revertToA(plan: DayPlan, planned: readonly PlannedPlacement[], nowMinute: number): DayPlan {
+  const current = currentVersion(plan)?.overrides ?? {}
+  const kept: Record<string, DayOverride> = {}
+  for (const p of planned) {
+    const override = current[p.island.id]
+    if (override && !override.dropped && p.island.rule.lock && p.status !== 'done') kept[p.island.id] = override
+  }
+  if (Object.keys(kept).length === 0) return { versions: [], autoOff: true }
+  const version: DayPlanVersion = { seq: 1, overrides: kept, reason: '退回 A；带锁的那几条留在挪过的位置', by: 'user', atMinute: Math.max(0, Math.floor(nowMinute)) }
+  return { versions: [version], autoOff: true }
 }
 
 /** 一句话说现在是哪一版、怎么来的（面板和 Fairy 都用） */

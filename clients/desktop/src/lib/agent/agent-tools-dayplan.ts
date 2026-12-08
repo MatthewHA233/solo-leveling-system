@@ -8,7 +8,7 @@ import { fetchActivityPalette } from '../local-api'
 import type { ToolDefinition } from '../llm/types'
 import { notifyDayNightChanged } from '../islands/island-api'
 import { BLOCK_MINUTES, DAY_MINUTES, describePlacementTime, minuteToHHmm, parseHHmm, toDateKey } from '../islands/island-model'
-import { appendVersion, currentVersion, describeDayPlan, describeSlip, planLabel } from '../islands/day-plan'
+import { appendVersion, currentVersion, describeDayPlan, describeSlip, planLabel, revertToA } from '../islands/day-plan'
 import type { DayOverride, DayPlan, PlannedPlacement, SlipStat } from '../islands/day-plan'
 import { fetchSlipStats, loadDay, saveDayPlan } from '../islands/day-plan-api'
 
@@ -96,14 +96,14 @@ const getDayPlan: DayPlanTool = {
 
 function changeToOverride(p: PlannedPlacement, change: Record<string, unknown>, nowMinute: number, isToday: boolean): DayOverride | null {
   const name = `「${p.island.rule.name}」`
-  if (change.restore === true) return null
   if (p.island.rule.lock) throw new Error(`${name}带着锁，不能替主人挪走、压短或放下；要改让主人自己去改这条规则`)
+  if (change.restore === true) return null
   if (p.status === 'done') throw new Error(`${name}今天已经做完了，不用再排`)
   if (change.drop === true) return { start: null, durationMin: null, dropped: true }
   const start = change.start_time == null || change.start_time === '' ? null : parseHHmm(change.start_time)
   if (change.start_time != null && change.start_time !== '' && start == null) throw new Error(`${name}的 start_time 要写成 HH:mm`)
   const rawDuration = change.duration_minutes == null || change.duration_minutes === '' ? null : Number(change.duration_minutes)
-  if (rawDuration != null && (!Number.isFinite(rawDuration) || rawDuration < BLOCK_MINUTES)) throw new Error(`${name}的 duration_minutes 至少 ${BLOCK_MINUTES}`)
+  if (rawDuration != null && (!Number.isFinite(rawDuration) || rawDuration < BLOCK_MINUTES || rawDuration > DAY_MINUTES)) throw new Error(`${name}的 duration_minutes 要在 ${BLOCK_MINUTES} 到 ${DAY_MINUTES} 之间`)
   if (start == null && rawDuration == null) throw new Error(`${name}要给 start_time、duration_minutes、drop 或 restore 其中一样`)
   if (start != null && start >= DAY_MINUTES) throw new Error(`${name}排到当天之外了`)
   if (start != null && isToday && start + BLOCK_MINUTES <= nowMinute) throw new Error(`${name}不能挪到已经过去的时刻（现在 ${minuteToHHmm(nowMinute)}）`)
@@ -156,7 +156,8 @@ const adjustDayPlan: DayPlanTool = {
     let plan = day.plan
 
     if (args.back_to_a === true) {
-      plan = { versions: [], autoOff: args.auto !== true }
+      // 带锁的那几条被挪过的留在挪过的位置：退回去等于把锁解开
+      plan = { ...revertToA(plan, day.planned, day.nowMinute), autoOff: args.auto !== true }
     } else if (typeof args.auto === 'boolean') {
       plan = { ...plan, autoOff: !args.auto }
     }

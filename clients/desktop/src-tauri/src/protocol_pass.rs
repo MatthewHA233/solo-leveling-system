@@ -10,6 +10,9 @@
 //     连着 PASS_CLOSE_AT 次都是 → 收回
 //   收回：Fairy 调、连着跑偏、这一局结束。每条小道一行，带理由和怎么收的，复盘时看
 //   不许开的：主人在监督规则的名单里标了「硬」的（SessionRules.hard_apps / hard_sites）；本来就能用的、本来就交给 AI 判断的不用开
+//   放行的东西只能是一个 exe 名或一个带点的域名：不收路径、通配、title: 这类写法（它们放开的范围说不清，会盖住不许开的项）；
+//     网站还要反过来查一遍：要放的域名不能是某个不许开的域名的上一级
+//   没填判断模型的 Key 不开（没人盯着的小道等于直接解锁，在 protocols_api.rs 里拦）；被看成跑偏满 MAX_DRIFTS 次就不能再换理由续
 //   同一样东西已经开着小道再开一次 = 换理由（Fairy 问过主人、主人说判断错了时用），跑偏的计数清零
 //   只在这台电脑上，不进同步
 // ══════════════════════════════════════════════
@@ -29,6 +32,8 @@ const TARGET_MAX_CHARS: usize = 200;
 const LIST_LIMIT: i64 = 200;
 pub const KIND_APP: &str = "app";
 pub const KIND_SITE: &str = "site";
+/// 一条小道被看成跑偏满这么多次，就不能再换理由续了
+const MAX_DRIFTS: i64 = 6;
 
 /// 规则每改一次加一：灰色判断的循环据此重读这一局
 static REV: AtomicU64 = AtomicU64::new(0);
@@ -120,6 +125,22 @@ fn looks_like_site(target: &str) -> bool {
     t.contains("://") || (t.contains('.') && !t.ends_with(".exe") && !t.contains(' '))
 }
 
+/// 应用只收一个干净的 exe 名：去掉路径；带通配、title: / window| 这类写法的不收
+fn clean_app(raw: &str) -> Result<String, String> {
+    let lowered = raw.trim().to_lowercase();
+    let name = lowered.rsplit(['/', '\\']).next().unwrap_or("").trim().to_string();
+    let ok = !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | ' ' | '+'));
+    if ok { Ok(name) } else { Err("应用要写成一个 exe 名，比如 chat-app.exe".to_string()) }
+}
+
+/// 网站只收一个带点的域名：不收通配，不收光秃秃的后缀
+fn clean_site(raw: &str) -> Result<String, String> {
+    let host = host_of(raw);
+    let labels: Vec<&str> = host.split('.').collect();
+    let ok = labels.len() >= 2 && labels.iter().all(|l| !l.is_empty() && l.chars().all(|c| c.is_alphanumeric() || c == '-'));
+    if ok { Ok(host) } else { Err("网站要写成一个域名，比如 video.example.com".to_string()) }
+}
+
 /// 这一项管不管得到 target（应用比 exe 名，网站比域名）
 fn entry_covers(kind: &str, rule: &str, target: &str) -> bool {
     if kind == KIND_SITE {
@@ -139,8 +160,18 @@ fn save_rules(conn: &Connection, session_id: &str, rules: &SessionRules) -> Resu
 /// 把小道写进规则：返回收回时要还原的那一项（白名单的局没有）
 fn open_in_rules(rules: &mut SessionRules, kind: &str, target: &str, reason: &str, pass_id: &str) -> Result<Option<AllowEntry>, String> {
     let hard = if kind == KIND_SITE { &rules.hard_sites } else { &rules.hard_apps };
-    if hard.iter().any(|rule| entry_covers(kind, rule, target)) {
-        return Err(format!("「{target}」主人标了不许开小道，这一局里不能放"));
+    // 两头都查：不许开的规则管得到它，或者它（当成一条规则）会盖住不许开的那一项
+    let covers_hard = |rule: &String| kind == KIND_SITE && { let h = host_of(rule); site_matches(target, &h, &h) };
+    if hard.iter().any(|rule| entry_covers(kind, rule, target) || covers_hard(rule)) {
+        return Err(format!("「{target}」主人标了不许开小道（或者它包着不许开的东西），这一局里不能放"));
+    }
+    if kind == KIND_SITE && rules.mode == LockMode::Allow {
+        let usable = BROWSERS.iter().any(|b| {
+            rules.apps.iter().any(|e| e.rule.eq_ignore_ascii_case(b)) || !rules.hard_apps.iter().any(|h| h.eq_ignore_ascii_case(b))
+        });
+        if !usable {
+            return Err("浏览器被主人标了不许开小道，这一局里放不了网站".to_string());
+        }
     }
     let block = rules.mode == LockMode::Block;
     let list = if kind == KIND_SITE { &mut rules.sites } else { &mut rules.apps };
@@ -165,7 +196,8 @@ fn open_in_rules(rules: &mut SessionRules, kind: &str, target: &str, reason: &st
     if kind == KIND_SITE {
         // 白名单里放一个网站：浏览器本身得能打开（网站由扩展按白名单拦）
         for browser in BROWSERS {
-            if !rules.apps.iter().any(|e| e.rule.eq_ignore_ascii_case(browser)) {
+            let hard = rules.hard_apps.iter().any(|h| h.eq_ignore_ascii_case(browser));
+            if !hard && !rules.apps.iter().any(|e| e.rule.eq_ignore_ascii_case(browser)) {
                 rules.apps.push(AllowEntry { rule: (*browser).to_string(), gray: false, intent: String::new(), pass: Some(pass_id.to_string()) });
             }
         }
@@ -204,10 +236,7 @@ fn open(conn: &Connection, req: OpenPassRequest) -> Result<(ProtocolPass, Protoc
         _ if looks_like_site(&raw) => KIND_SITE,
         _ => KIND_APP,
     };
-    let target = if kind == KIND_SITE { host_of(&raw) } else { raw.to_lowercase() };
-    if target.is_empty() {
-        return Err("要说清放行哪个应用（exe 名）或网站（域名）".to_string());
-    }
+    let target = if kind == KIND_SITE { clean_site(&raw)? } else { clean_app(&raw)? };
 
     // 同一样东西已经开着：换理由，跑偏的计数清零
     let existing: Option<String> = conn
@@ -221,6 +250,12 @@ fn open(conn: &Connection, req: OpenPassRequest) -> Result<(ProtocolPass, Protoc
     let mut rules = session.rules.clone();
     let id = match existing {
         Some(id) => {
+            let drifts: i64 = conn
+                .query_row("SELECT drift_count FROM protocol_passes WHERE id = ?1", params![id], |r| r.get(0))
+                .map_err(|e| e.to_string())?;
+            if drifts >= MAX_DRIFTS {
+                return Err(format!("这条小道已经被看成跑偏 {drifts} 次，不能再换理由续了；先收回"));
+            }
             for e in rules.apps.iter_mut().chain(rules.sites.iter_mut()) {
                 if e.pass.as_deref() == Some(id.as_str()) && e.gray {
                     e.intent = reason.clone();
@@ -380,6 +415,11 @@ mod tests {
         assert!(open_in_rules(&mut block, KIND_APP, "notes.exe", "记笔记", "p").unwrap_err().contains("没被锁着"));
         // 子域名被上一级的规则管着，也能开
         assert!(open_in_rules(&mut block, KIND_SITE, "video.example.com", "看教程", "p").is_ok());
+        // 白名单的局：不能靠放上一级域名把不许开的子域名带出来；浏览器标了硬就放不了网站
+        let mut allow = rules(LockMode::Allow, vec![entry("notes.exe", false)], vec![]);
+        assert!(open_in_rules(&mut allow, KIND_SITE, "example.com", "查资料", "p").unwrap_err().contains("不许开小道"));
+        allow.hard_apps = vec!["chrome.exe".into(), "msedge.exe".into()];
+        assert!(open_in_rules(&mut allow, KIND_SITE, "docs.example.org", "查资料", "p").unwrap_err().contains("浏览器"));
         let mut allow = rules(LockMode::Allow, vec![entry("notes.exe", false)], vec![]);
         assert!(open_in_rules(&mut allow, KIND_APP, "notes.exe", "记笔记", "p").unwrap_err().contains("本来就在"));
     }
@@ -421,6 +461,14 @@ mod tests {
     #[test]
     fn targets() {
         assert_eq!(host_of("https://www.Example.com:8080/a/b?x=1"), "example.com");
+        assert_eq!(clean_app("C:/Games/Game.exe").unwrap(), "game.exe");
+        for bad in ["title:a", "window|x|y", "*", ""] {
+            assert!(clean_app(bad).is_err(), "{bad}");
+        }
+        assert_eq!(clean_site("https://www.video.example.com/a").unwrap(), "video.example.com");
+        for bad in ["com", "*", "*.example.com"] {
+            assert!(clean_site(bad).is_err(), "{bad}");
+        }
         assert!(looks_like_site("video.example.com") && !looks_like_site("chat.exe") && !looks_like_site("chat"));
     }
 }
