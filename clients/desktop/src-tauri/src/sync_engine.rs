@@ -13,7 +13,7 @@
 //   · 昼夜表一有写入（note_local_change）：攒 PUSH_DEBOUNCE 后把 push_cursor 之后的变化直接推给对端的 import，
 //     不拉、不发界面事件
 //   · 聊天一有写入（note_chat_change）：攒 CHAT_PUSH_DEBOUNCE 后把聊天推游标（chat_sync_cursor.push_seq）之后的页
-//     直接 POST 给对端的 /api/sync/chat；对端收到带图的消息马上回头拉图片文件（pull_chat_images_from）
+//     直接 POST 给对端的 /api/sync/chat；对端收到消息马上回头拉图片文件和录音文件（pull_chat_files_from）
 // ══════════════════════════════════════════════
 
 use crate::db::{ChatSyncImportResult, ChatSyncPage, Database, LinkedDevice, SyncExport, SyncImportResult};
@@ -262,8 +262,8 @@ async fn push_chat_to(db: &Arc<Database>, link: &LinkedDevice) -> Result<(usize,
     push_chat_pages(db, &client, &url, &link.device_id, Some(PUSH_TIMEOUT)).await
 }
 
-/// 对端刚把聊天消息直推过来：消息里引用的图片文件马上去它那里拉，拉到了通知界面重画
-pub fn pull_chat_images_from(db: Arc<Database>, app: Arc<AppHandle>, device_id: String) {
+/// 对端刚把聊天消息直推过来：消息里引用的图片文件、挂着的录音文件马上去它那里拉，拉到了通知界面重画
+pub fn pull_chat_files_from(db: Arc<Database>, app: Arc<AppHandle>, device_id: String) {
     tauri::async_runtime::spawn(async move {
         let link = match db.list_linked_devices().await {
             Ok(links) => links.into_iter().find(|l| l.device_id == device_id),
@@ -274,6 +274,10 @@ pub fn pull_chat_images_from(db: Arc<Database>, app: Arc<AppHandle>, device_id: 
         let pulled = pull_chat_images(&db, &client, &normalize_base(&link.last_base), &link.device_id).await;
         if pulled > 0 {
             let _ = app.emit("sync:chat-images", serde_json::json!({ "device_id": device_id, "count": pulled }));
+        }
+        let audio = pull_chat_audio(&db, &client, &normalize_base(&link.last_base), &link.device_id).await;
+        if audio > 0 {
+            let _ = app.emit("sync:chat-audio", serde_json::json!({ "device_id": device_id, "count": audio }));
         }
     });
 }
@@ -516,7 +520,70 @@ async fn bidirectional_sync_at(
     // 6) 消息同步过来了，图片文件也要有。失败不影响这一轮，下一轮再试
     pulled.chat_images = pull_chat_images(&db, &client, base, &peer_device_id).await;
 
+    // 7) 语音消息的录音文件也一样
+    pulled.chat_audio = pull_chat_audio(&db, &client, base, &peer_device_id).await;
+
     Ok(SyncRoundResult { pulled, pushed })
+}
+
+const CHAT_AUDIO_BATCH: usize = 32;
+/// 对端也没有的录音（第三台设备录的、对端是旧版本、文件被清掉了），隔这么久再问
+const CHAT_AUDIO_RETRY: Duration = Duration::from_secs(600);
+
+fn chat_audio_misses() -> &'static std::sync::Mutex<HashMap<String, Instant>> {
+    static MISSES: OnceLock<std::sync::Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    MISSES.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+/// 消息行上挂着、本机没有文件的录音，从这台对端拉；返回拉到几个（规则见 chat_audio.rs）
+async fn pull_chat_audio(db: &Database, client: &reqwest::Client, base: &str, peer_device_id: &str) -> usize {
+    let paths = match db.chat_audio_paths().await {
+        Ok(paths) => paths,
+        Err(e) => {
+            log::warn!("[SyncEngine] 读录音引用失败: {}", e);
+            return 0;
+        }
+    };
+    let root = crate::audio_root();
+    let mut pulled = 0;
+    let mut tried = 0;
+    for path in paths {
+        if tried >= CHAT_AUDIO_BATCH { break; }
+        // 形状不对的不问也不写（local_file 里校验）；已经在本机的跳过
+        let Some(file) = crate::chat_audio::local_file(&path) else { continue };
+        if file.exists() { continue; }
+        let miss_key = format!("{}:{}", peer_device_id, path);
+        if lock_map(chat_audio_misses()).get(&miss_key).is_some_and(|at| at.elapsed() < CHAT_AUDIO_RETRY) {
+            continue;
+        }
+        tried += 1;
+        match fetch_chat_audio(client, base, &path).await {
+            Ok(Some(bytes)) => match crate::chat_audio::save_pulled(&root, &path, &bytes) {
+                Ok(()) => pulled += 1,
+                Err(e) => log::warn!("[SyncEngine] 保存录音失败: {}", e),
+            },
+            Ok(None) => { lock_map(chat_audio_misses()).insert(miss_key, Instant::now()); }
+            Err(e) => {
+                log::info!("[SyncEngine] 拉录音中断 ({}): {}", base, e);
+                break;
+            }
+        }
+    }
+    pulled
+}
+
+/// None = 对端没有这个文件（旧版对端没有这个接口，也算没有：桌面端回 404，手机端回 200 + JSON）
+async fn fetch_chat_audio(client: &reqwest::Client, base: &str, path: &str) -> Result<Option<Vec<u8>>, String> {
+    let resp = client.get(format!("{}/api/sync/chat-audio", base)).query(&[("path", path)])
+        .send().await.map_err(|e| e.to_string())?;
+    if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+        return Err("令牌失效".to_string());
+    }
+    if !resp.status().is_success() { return Ok(None); }
+    if resp.content_length().is_some_and(|n| n > crate::chat_audio::CHAT_AUDIO_MAX_BYTES as u64) { return Ok(None); }
+    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+    if bytes.len() > crate::chat_audio::CHAT_AUDIO_MAX_BYTES || !crate::chat_audio::is_wav_header(&bytes) { return Ok(None); }
+    Ok(Some(bytes.to_vec()))
 }
 
 const CHAT_IMAGE_MAX_BYTES: usize = 16 * 1024 * 1024;

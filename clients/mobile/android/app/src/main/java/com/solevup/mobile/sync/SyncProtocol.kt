@@ -14,6 +14,7 @@ object SyncProtocol {
   const val DEFAULT_PORT = 39733
   const val MULTICAST_GROUP = "224.0.0.167"
   const val DISCOVERY_VERSION = "1.0"
+  private const val CHAT_AUDIO_SEGMENT_MAX_LEN = 96
 
   // 蜂窝 / VPN 网卡上没有可配对的电脑，不展示也不发广播
   private val NON_LAN_PREFIXES = listOf("rmnet", "ccmni", "pdp", "dummy", "tun", "ppp")
@@ -22,6 +23,35 @@ object SyncProtocol {
   /** 图片 id 会拼进路径，只收发送端生成的格式 */
   fun isChatImageId(id: String): Boolean =
     id.length == 16 && id.all { it in '0'..'9' || it in 'a'..'f' }
+
+  /**
+   * 录音的相对路径会拼进本机路径，只收两端自己会生成的形状 "<会话 id>/<文件名>.wav"
+   * （desktop chat_audio.rs is_chat_audio_path 是同一规则，改要一起改）：
+   *   · 正好两段，用 / 分开（没有反斜杠、盘符、..、空段）
+   *   · 会话 id：字母、数字、-、_
+   *   · 文件名：数字开头（是时间戳），字母、数字、-、_、+，以 .wav 结尾
+   */
+  fun isChatAudioPath(path: String): Boolean {
+    val parts = path.split('/')
+    if (parts.size != 2) return false
+    val session = parts[0]
+    val file = parts[1]
+    if (!file.endsWith(".wav")) return false
+    val stem = file.removeSuffix(".wav")
+    val sessionOk = session.isNotEmpty() && session.length <= CHAT_AUDIO_SEGMENT_MAX_LEN &&
+      session.all { isAsciiLetterOrDigit(it) || it == '-' || it == '_' }
+    val stemOk = stem.isNotEmpty() && stem.length <= CHAT_AUDIO_SEGMENT_MAX_LEN && stem[0] in '0'..'9' &&
+      stem.all { isAsciiLetterOrDigit(it) || it == '-' || it == '_' || it == '+' }
+    return sessionOk && stemOk
+  }
+
+  private fun isAsciiLetterOrDigit(c: Char): Boolean = c in '0'..'9' || c in 'a'..'z' || c in 'A'..'Z'
+
+  /** 对端回的是不是一个 WAV（旧版对端没有这个接口时回的不是）。head = 响应开头的字节，len = 其中有效的长度 */
+  fun isWavHeader(head: ByteArray, len: Int): Boolean =
+    len >= 12 && head.size >= 12 &&
+      head[0] == 'R'.code.toByte() && head[1] == 'I'.code.toByte() && head[2] == 'F'.code.toByte() && head[3] == 'F'.code.toByte() &&
+      head[8] == 'W'.code.toByte() && head[9] == 'A'.code.toByte() && head[10] == 'V'.code.toByte() && head[11] == 'E'.code.toByte()
 
   fun normalizeBase(raw: String): String {
     val trimmed = raw.trim().trimEnd('/')

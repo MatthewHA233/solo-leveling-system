@@ -8,13 +8,15 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import NotePageView from './NotePageView'
 import type { NoteTree } from './use-note-tree'
-import { ArrowUpRight, FileText, Link2, PenLine, RefreshCw } from 'lucide-react'
+import { ArrowUpRight, FileText, Link2, PenLine, RefreshCw, Trash2 } from 'lucide-react'
 import { refreshArticleSummary } from './article-summary'
 import {
   createThought, fetchThoughtHeatmap, fetchThoughts, updateNotePage,
   type ThoughtCard, type ThoughtDay,
 } from '../../lib/notes-api'
 import MoveToPicker from './MoveToPicker'
+import PopMenu from './PopMenu'
+import { removeThoughtFromPage } from './thought-remove'
 import { formatNoteTime, pageTitle } from './note-model'
 import { asSentenceCategory, SENTENCE_CATEGORY_COLOR, SENTENCE_CATEGORY_LABEL } from './note-visuals'
 import { announceIndexChanged, NOTES_INDEX_CHANGED_EVENT, openNotePage } from './notes-store'
@@ -158,7 +160,7 @@ function EmbeddedCard({ card, tree }: { readonly card: ThoughtCard; readonly tre
 }
 
 /** 一张卡片。记住结果：重拉以后没变的卡片（对象还是原来那个）不重画 */
-const CardView = memo(function CardView({ card, tree, summarizing, busy, onRewrite, onLink }: {
+const CardView = memo(function CardView({ card, tree, summarizing, busy, onRewrite, onLink, onRemove }: {
   readonly card: ThoughtCard
   readonly tree: NoteTree
   /** 正在给这一篇写梗概 */
@@ -167,12 +169,19 @@ const CardView = memo(function CardView({ card, tree, summarizing, busy, onRewri
   readonly busy: boolean
   readonly onRewrite: (card: ThoughtCard) => void
   readonly onLink: (card: ThoughtCard, anchor: DOMRect) => void
+  /** 右上角的删除键：先弹一个确认的菜单 */
+  readonly onRemove: (card: ThoughtCard, el: HTMLElement) => void
 }) {
   return (
       <article className="nt-card" data-origin={card.origin} data-day={card.createdAt.slice(0, 10)}>
         <header className="nt-card-head">
           <span className="nt-card-time">{formatNoteTime(card.createdAt)}</span>
           <span style={{ flex: 1 }} />
+          {/* 删除键：鼠标停在卡片上才出现，不占位置 */}
+          <button type="button" className="nt-row-key nt-card-remove" aria-label="删掉这张卡片"
+            onClick={(e) => onRemove(card, e.currentTarget)}>
+            <Trash2 size={13} />
+          </button>
           {card.origin === 'article' && <span className="nt-kind-tag"><PenLine size={11} />文章</span>}
           {card.origin !== 'page' && (
             <button type="button" className="nt-row-key" style={{ opacity: 1 }} aria-label={card.origin === 'article' ? '打开这一篇' : '回到原处'}
@@ -322,6 +331,23 @@ export default function ThoughtsView({ tree }: { readonly tree: NoteTree }) {
   const [summarizing, setSummarizing] = useState<string | null>(null)
   const summarizingRef = useRef(false)
   const startLink = useCallback((card: ThoughtCard, anchor: DOMRect) => setLinking({ card, anchor }), [])
+
+  // 删一张卡片：三种来路删法不一样，先在菜单里说清楚删的是什么，再点一下才删
+  //   批注 = 从它所在那一页的原文里去掉（图标、你的话、涂过的底色；原文的字留着），删了找不回来；
+  //   单独写的 = 那一页进回收站（能恢复）；文章 = 只是不再算作「自己写的文章」，页面还在
+  const [removing, setRemoving] = useState<{ card: ThoughtCard; el: HTMLElement } | null>(null)
+  const askRemove = useCallback((card: ThoughtCard, el: HTMLElement) => setRemoving({ card, el }), [])
+  const remove = async (card: ThoughtCard) => {
+    setCards((prev) => prev.filter((c) => c.id !== card.id))
+    try {
+      if (card.origin === 'inline') await removeThoughtFromPage(card.pageId, card.id)
+      else if (card.origin === 'page') { await tree.trash(card.id); announceIndexChanged() }
+      else { await updateNotePage(card.pageId, { authored: false }); announceIndexChanged() }
+    } catch (e) {
+      setError(`没删掉：${errorText(e)}`)
+      void reload()
+    }
+  }
   const rewriteSummary = useCallback(async (card: ThoughtCard) => {
     if (summarizingRef.current) return
     summarizingRef.current = true
@@ -399,7 +425,6 @@ export default function ThoughtsView({ tree }: { readonly tree: NoteTree }) {
   return (
     <div className="nt-thoughts">
       <aside className="nt-thoughts-side">
-        <div className="nt-thoughts-title">想法卡片</div>
         <div className="nt-thoughts-stats">
           <div><span className="nt-thoughts-num">{total}</span><span className="nt-thoughts-unit">张</span></div>
           <div><span className="nt-thoughts-num">{heat.length}</span><span className="nt-thoughts-unit">天写过</span></div>
@@ -446,7 +471,7 @@ export default function ThoughtsView({ tree }: { readonly tree: NoteTree }) {
 
         {cards.map((card) => (
           <CardView key={card.id} card={card} tree={tree} summarizing={summarizing === card.id} busy={summarizing != null}
-            onRewrite={rewriteSummary} onLink={startLink} />
+            onRewrite={rewriteSummary} onLink={startLink} onRemove={askRemove} />
         ))}
 
         {hasMore && (
@@ -456,6 +481,20 @@ export default function ThoughtsView({ tree }: { readonly tree: NoteTree }) {
         )}
       </main>
 
+      {removing && (
+        <PopMenu
+          anchor={removing.el}
+          placement="bottom-end"
+          onClose={() => setRemoving(null)}
+          items={[
+            removing.card.origin === 'inline'
+              ? { key: 'remove', label: '删掉这条批注（原文里的也去掉）', icon: Trash2, danger: true, onSelect: () => { void remove(removing.card) } }
+              : removing.card.origin === 'page'
+                ? { key: 'remove', label: '删掉这张卡片（进回收站）', icon: Trash2, danger: true, onSelect: () => { void remove(removing.card) } }
+                : { key: 'remove', label: '不再算作文章（页面还在）', icon: Trash2, danger: true, onSelect: () => { void remove(removing.card) } },
+          ]}
+        />
+      )}
       {linking && (
         <MoveToPicker
           anchor={linking.anchor}

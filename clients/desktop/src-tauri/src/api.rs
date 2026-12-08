@@ -740,6 +740,22 @@ async fn sync_chat_image(Path(id): Path<String>) -> Response {
 }
 
 #[derive(Debug, Deserialize)]
+struct ChatAudioQuery {
+    path: String,
+}
+
+/// GET /api/sync/chat-audio?path=<会话 id>/<文件名>.wav — 聊天录音文件（规则见 chat_audio.rs）
+async fn sync_chat_audio(Query(query): Query<ChatAudioQuery>) -> Response {
+    let Some(file) = crate::chat_audio::local_file(&query.path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match tokio::fs::read(file).await {
+        Ok(bytes) => ([(header::CONTENT_TYPE, "audio/wav")], bytes).into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
 struct ChatSyncQuery {
     #[serde(default)]
     since: i64,
@@ -774,9 +790,9 @@ async fn sync_chat_import(
                     "result": &result,
                 }));
             }
-            // 对端直推过来的消息可能带图：不等下一轮，马上去拉文件
+            // 对端直推过来的消息可能带图、带录音：不等下一轮，马上去拉文件
             if result.chat_messages > 0 {
-                sync_engine::pull_chat_images_from(state.db.clone(), state.app_handle.clone(), from_device_id);
+                sync_engine::pull_chat_files_from(state.db.clone(), state.app_handle.clone(), from_device_id);
             }
             Json(ApiResponse::ok(result))
         }
@@ -2232,6 +2248,7 @@ pub fn create_router(
         .route("/api/sync/import", post(sync_import))
         .route("/api/sync/chat", get(sync_chat_page).post(sync_chat_import))
         .route("/api/sync/chat-image/{id}", get(sync_chat_image))
+        .route("/api/sync/chat-audio", get(sync_chat_audio))
         .route("/api/sync/settings", get(sync_settings_list).put(sync_settings_save))
         .route("/api/sync/peers", get(sync_peers))
         .route("/api/sync/discover", post(sync_discover))

@@ -18,7 +18,12 @@ export const MAX_ZOOM = 1.6
 const ZOOM_STEP = 1.18
 const FIT_PADDING = 28
 /** 「整棵放进来」最多缩到这么小，再放不下的靠拖（字太小就没法看了） */
-const FIT_MIN_ZOOM = 0.6
+export interface MapLink {
+  readonly d: string
+  readonly depth: number
+}
+
+const FIT_MIN_ZOOM = 0.8
 /** 选中的结点离画布边至少留这么多 */
 const REVEAL_MARGIN = 36
 const EASE_MS = 180
@@ -69,7 +74,8 @@ interface Stage {
   /** 停下来以后的缩放（按钮能不能点用它；动的过程中不更新） */
   readonly zoom: number
   /** 父 → 子的曲线（SVG path 的 d），坐标是舞台自己的 */
-  readonly links: readonly string[]
+  /** 上下级的连线。depth = 这根线连到第几层（根的下一层是 1），画的时候越靠近根越粗 */
+  readonly links: readonly MapLink[]
   /** 一句 → 它产生的那个锚点 的曲线（两头都画在图上时才有） */
   readonly yieldLinks: readonly string[]
   readonly size: { readonly w: number; readonly h: number }
@@ -92,7 +98,7 @@ export function useMapStage(layoutKey: unknown, resetKey: unknown): Stage {
   const settle = useRef<number | null>(null)
   const view = useRef<StageView>({ x: FIT_PADDING, y: FIT_PADDING, k: 1 })
   const [zoom, setZoom] = useState(1)
-  const [links, setLinks] = useState<readonly string[]>([])
+  const [links, setLinks] = useState<readonly MapLink[]>([])
   const [yieldLinks, setYieldLinks] = useState<readonly string[]>([])
   const [size, setSize] = useState({ w: 0, h: 0 })
   // 正在跑的动画（缓动或惯性）：同一时刻只有一个，新的动作一来就停掉旧的
@@ -173,7 +179,7 @@ export function useMapStage(layoutKey: unknown, resetKey: unknown): Stage {
     const boxes = new Map<string, ReturnType<typeof boxOf>>()
     for (const el of stage.querySelectorAll<HTMLElement>('[data-nid]')) boxes.set(el.dataset.nid ?? '', boxOf(el, stageRect))
 
-    const out: string[] = []
+    const out: MapLink[] = []
     for (const kid of stage.querySelectorAll<HTMLElement>('.dm-kid[data-from]')) {
       const a = boxes.get(kid.dataset.from ?? '')
       const to = kid.querySelector<HTMLElement>(':scope > .dm-branch > .dm-node')
@@ -184,7 +190,9 @@ export function useMapStage(layoutKey: unknown, resetKey: unknown): Stage {
       const x2 = b.left
       const y2 = (b.top + b.bottom) / 2
       const bend = (x2 - x1) / 2
-      out.push(`M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`)
+      let depth = 0
+      for (let up: HTMLElement | null = kid; up && up !== stage; up = up.parentElement) if (up.classList.contains('dm-kids')) depth += 1
+      out.push({ d: `M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`, depth })
     }
     setLinks(out)
 

@@ -238,6 +238,8 @@ class VoiceModule(private val reactContext: ReactApplicationContext) :
   }
 
   // ── 音频文件（desktop lib.rs save_audio_file / get_audio_dir） ──
+  // 这里的录音跟着聊天在设备之间同步（SolevupDb.chatAudioDir 是同一个目录）：
+  // 目录、相对路径和文件名的规则见 desktop chat_audio.rs / SyncProtocol.isChatAudioPath，改了要同时改两端
 
   private fun audioRoot(): File = File(reactContext.filesDir, "audio")
 

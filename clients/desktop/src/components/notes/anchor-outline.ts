@@ -5,7 +5,7 @@
 
 import { fetchNotePage, updateNotePage } from '../../lib/notes-api'
 import { blocksToText } from './note-model'
-import { announceIndexChanged } from './notes-store'
+import { announceIndexChanged, announcePageReplaced, flushOpenPage } from './notes-store'
 
 export type OutlineKind = 'topic' | 'sentence'
 
@@ -83,14 +83,23 @@ const textContent = (text: string) => (text ? [{ type: 'text', text, styles: {} 
 
 async function saveBlocks(anchorId: string, blocks: Block[]): Promise<void> {
   await updateNotePage(anchorId, { content: blocks, contentText: blocksToText(blocks) })
+  // 这一页要是正开着（比如在右边那一栏里），让它丢掉手里的旧正文重读，不然它一存就把这次的改动盖掉
+  announcePageReplaced(anchorId)
   announceIndexChanged()
 }
 
+/** 读出一页的正文来改：先让开着的那一页把没存的改动存掉，读到的才是最新的 */
+async function readForEdit(pageId: string): Promise<Block[]> {
+  await flushOpenPage(pageId)
+  return (await fetchNotePage(pageId)).content as Block[]
+}
+
 /** 添一个话题 / 一条锚点句：挂在某一块底下，parentBlockId 是 null 就放在这一页的最后。返回新块的 id */
-export async function addOutlineBlock(anchorId: string, parentBlockId: string | null, kind: OutlineKind, text: string): Promise<string> {
-  const page = await fetchNotePage(anchorId)
-  const blocks = page.content as Block[]
-  const added: Block = { id: crypto.randomUUID(), type: BLOCK_TYPE[kind], props: {}, content: textContent(text.trim()), children: [] }
+export async function addOutlineBlock(anchorId: string, parentBlockId: string | null, kind: OutlineKind, text: string, category = ''): Promise<string> {
+  const blocks = await readForEdit(anchorId)
+  // category：锚点句的类别（motive / view / practice），话题不用
+  const props = kind === 'sentence' && category ? { category } : {}
+  const added: Block = { id: crypto.randomUUID(), type: BLOCK_TYPE[kind], props, content: textContent(text.trim()), children: [] }
   if (parentBlockId == null) {
     await saveBlocks(anchorId, [...blocks, added])
     return added.id as string
@@ -103,26 +112,71 @@ export async function addOutlineBlock(anchorId: string, parentBlockId: string | 
 
 /** 改一块的字（整块换成纯文字：图上改的是一句短话，不保留里面的样式） */
 export async function retitleOutlineBlock(anchorId: string, blockId: string, text: string): Promise<void> {
-  const page = await fetchNotePage(anchorId)
-  const next = mapBlock(page.content as Block[], blockId, (b) => ({ ...b, content: textContent(text.trim()) }))
+  const next = mapBlock(await readForEdit(anchorId), blockId, (b) => ({ ...b, content: textContent(text.trim()) }))
   if (!next.hit) throw new Error('这一块已经不在了')
   await saveBlocks(anchorId, next.blocks)
 }
 
 /** 改一条锚点句「产生了哪几个词」（整份换掉） */
 export async function setOutlineYields(anchorId: string, blockId: string, ids: readonly string[]): Promise<void> {
-  const page = await fetchNotePage(anchorId)
-  const next = mapBlock(page.content as Block[], blockId, (b) => ({ ...b, props: { ...b.props, yields: ids.join(',') } }))
+  const next = mapBlock(await readForEdit(anchorId), blockId, (b) => ({ ...b, props: { ...b.props, yields: ids.join(',') } }))
   if (!next.hit) throw new Error('这一句已经不在了')
   await saveBlocks(anchorId, next.blocks)
 }
 
 /** 删掉一块，连同它底下挂着的 */
 export async function removeOutlineBlock(anchorId: string, blockId: string): Promise<void> {
-  const page = await fetchNotePage(anchorId)
-  const next = mapBlock(page.content as Block[], blockId, () => null)
+  const next = mapBlock(await readForEdit(anchorId), blockId, () => null)
   if (!next.hit) return
   await saveBlocks(anchorId, next.blocks)
+}
+
+/** 把 added 插到 refId 那一块的前面或后面（在它所在的那一层） */
+function insertBeside(blocks: readonly Block[], refId: string, added: Block, place: 'before' | 'after'): { blocks: Block[]; hit: boolean } {
+  let hit = false
+  const out: Block[] = []
+  for (const b of blocks) {
+    if (b.id === refId) {
+      hit = true
+      if (place === 'before') out.push(added, b)
+      else out.push(b, added)
+      continue
+    }
+    const inner = insertBeside(b.children ?? [], refId, added, place)
+    if (inner.hit) {
+      hit = true
+      out.push({ ...b, children: inner.blocks })
+    } else {
+      out.push(b)
+    }
+  }
+  return { blocks: out, hit }
+}
+
+/**
+ * 挪一个话题 / 一条锚点句（连同它底下的）：可以在同一个锚点里换位置，也可以挪到别的锚点里。
+ * to.beside 给了就排到那一块的前面 / 后面；否则挂到 to.parent 那一块底下的最后；都没给就放在那个锚点的最后。
+ * 挪到别的锚点时先存目标那一页、再存原来那一页：中途断了最多是两边各有一份，不会丢。
+ * （锚点句的各版记在原来那一页名下，挪到别的锚点后，它以前的版本在锚点回溯里仍算在原来的锚点上。）
+ */
+export async function moveOutlineBlock(
+  from: { readonly anchorId: string; readonly blockId: string },
+  to: { readonly anchorId: string; readonly parent?: string | null; readonly beside?: { readonly blockId: string; readonly place: 'before' | 'after' } },
+): Promise<void> {
+  const source = await readForEdit(from.anchorId)
+  let moved: Block | null = null
+  const without = mapBlock(source, from.blockId, (b) => { moved = b; return null })
+  if (!moved) throw new Error('要挪的那一块已经不在了')
+  const block: Block = moved
+  const same = from.anchorId === to.anchorId
+  const base = same ? without.blocks : await readForEdit(to.anchorId)
+  let next: { blocks: Block[]; hit: boolean }
+  if (to.beside) next = insertBeside(base, to.beside.blockId, block, to.beside.place)
+  else if (to.parent) next = mapBlock(base, to.parent, (b) => ({ ...b, children: [...(b.children ?? []), block] }))
+  else next = { blocks: [...base, block], hit: true }
+  if (!next.hit) throw new Error('要挪过去的地方已经不在了')
+  await saveBlocks(to.anchorId, next.blocks)
+  if (!same) await saveBlocks(from.anchorId, without.blocks)
 }
 
 export function countOutline(nodes: readonly OutlineNode[]): number {

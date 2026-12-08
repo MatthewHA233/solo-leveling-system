@@ -619,3 +619,96 @@ export async function ensureContextPage(input: {
     content_text: input.contentText,
   })))
 }
+
+// ── 本地笔记：硬盘上的一个文件夹，里面每个 .md 是一页（后端 notes_vault.rs）──
+
+export interface VaultFile {
+  readonly pageId: string
+  readonly sourceId: string
+  /** 相对那个文件夹的路径，正斜杠 */
+  readonly relPath: string
+  readonly title: string
+  /** 文件真实的修改时间（本地时间 YYYY-MM-DD HH:MM:SS）；从没扫到过文件是空串 */
+  readonly mtime: string
+  readonly size: number
+  readonly thoughts: number
+  /** 页面还在，文件已经不在了 */
+  readonly missing: boolean
+}
+
+export interface VaultScanReport {
+  readonly root: string
+  readonly scanned: number
+  readonly created: number
+  readonly updated: number
+  readonly unchanged: number
+  readonly skipped: number
+  readonly missing: readonly string[]
+  readonly marksKept: number
+  /** 那一段的字变了、标记没处落的 */
+  readonly marksLost: readonly { readonly pageTitle: string; readonly blockText: string; readonly count: number }[]
+  readonly errors: readonly string[]
+}
+
+export async function fetchVault(): Promise<{ root: string | null }> {
+  return call<{ root: string | null }>(`${NOTES}/vault`)
+}
+
+/** 设本地笔记的文件夹（绝对路径）；传空串 = 取消 */
+export async function setVaultRoot(root: string): Promise<{ root: string | null }> {
+  return call<{ root: string | null }>(`${NOTES}/vault`, jsonInit('PUT', { root }))
+}
+
+/** 扫一遍文件夹：新文件建页，改过的文件跟上。只读文件，不写 */
+export async function scanVault(): Promise<VaultScanReport> {
+  const r = await call<{
+    root: string; scanned: number; created: number; updated: number; unchanged: number; skipped: number
+    missing: string[]; marks_kept: number; marks_lost: { page_title: string; block_text: string; count: number }[]; errors?: string[]
+  }>(`${NOTES}/vault/scan`, { method: 'POST' })
+  return {
+    root: r.root, scanned: r.scanned, created: r.created, updated: r.updated, unchanged: r.unchanged, skipped: r.skipped,
+    missing: r.missing, marksKept: r.marks_kept,
+    marksLost: r.marks_lost.map((m) => ({ pageTitle: m.page_title, blockText: m.block_text, count: m.count })),
+    errors: r.errors ?? [],
+  }
+}
+
+export async function fetchVaultFiles(): Promise<VaultFile[]> {
+  const rows = await call<{
+    page_id: string; source_id: string; rel_path: string; title: string; mtime: string; size: number; thoughts: number; missing: boolean
+  }[]>(`${NOTES}/vault/files`)
+  return rows.map((r) => ({
+    pageId: r.page_id, sourceId: r.source_id, relPath: r.rel_path, title: r.title,
+    mtime: r.mtime, size: r.size, thoughts: r.thoughts, missing: r.missing,
+  }))
+}
+
+// ── 锚点回溯：提问题、写锚点句、改锚点句的经过，按时间倒着排 ──
+
+export interface AnchorEvent {
+  /** topic 提了一个问题 / sentence 写了一句 / version 改到了新的一版 */
+  readonly kind: 'topic' | 'sentence' | 'version'
+  readonly anchorId: string
+  readonly anchorTitle: string
+  readonly blockId: string
+  readonly text: string
+  readonly category: string
+  readonly version: number
+  readonly at: string
+  /** 那一块现在已经不在正文里了 */
+  readonly gone: boolean
+}
+
+export async function fetchAnchorTimeline(opts: { before?: string; limit?: number } = {}): Promise<AnchorEvent[]> {
+  const qs = new URLSearchParams()
+  if (opts.before) qs.set('before', opts.before)
+  if (opts.limit) qs.set('limit', String(opts.limit))
+  const rows = await call<{
+    kind: string; anchor_id: string; anchor_title: string; block_id: string; text: string; category: string; version: number; at: string; gone: boolean
+  }[]>(`${NOTES}/anchor-timeline?${qs.toString()}`)
+  return rows.map((r) => ({
+    kind: r.kind === 'topic' ? 'topic' : r.kind === 'version' ? 'version' : 'sentence',
+    anchorId: r.anchor_id, anchorTitle: r.anchor_title, blockId: r.block_id, text: r.text,
+    category: r.category, version: r.version, at: r.at, gone: r.gone,
+  }))
+}

@@ -448,8 +448,15 @@ def import_thoughts(docs: list[Doc], page_of: dict[str, str], words: list[tuple[
 
 
 def main() -> None:
+    # 2026-12-08 起文档不再靠这个脚本灌：应用自己扫「本地笔记」的文件夹（后端 notes_vault.rs），
+    # 页面的正文是照 md 文件逐块解析出来的。这个脚本的转法不一样（表格拆成段落、去掉标题块、块 id 另算），
+    # 再跑会把那些页面改回旧样子、把块 id 全换掉，原来标的锚点会对不上。所以灌文档这一段停用；
+    # 只留「建领域 Solevup 开发底下的锚点」这件事（--anchors-only）。
+    if "--anchors-only" not in sys.argv:
+        raise SystemExit("这个脚本灌文档的功能已经停用：文档现在由应用自己从「本地笔记」的文件夹读。只想补锚点请加 --anchors-only。")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--anchors-only", action="store_true", help="只建领域「Solevup 开发」底下的锚点（灌文档已停用）")
     ap.add_argument("--thoughts", action="store_true", help="把文档里主人的原话也放成想法卡片（默认不做）")
     ap.add_argument("--min-chars", type=int, default=60, help="原话至少多少字才成一张想法卡片")
     args = ap.parse_args()
@@ -458,7 +465,7 @@ def main() -> None:
 
     docs = read_docs()
     pages = call("GET", "/api/notes/pages")
-    page_of = import_docs(docs, args.dry_run)
+    page_of: dict[str, str] = {}
     words = ensure_anchors(pages, args.dry_run)
     if args.thoughts:
         import_thoughts(docs, page_of, words, args.min_chars, args.dry_run)

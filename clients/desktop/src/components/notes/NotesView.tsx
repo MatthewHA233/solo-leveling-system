@@ -7,24 +7,26 @@
 import { listen } from '@tauri-apps/api/event'
 import { TipLayer } from '../Tooltip'
 import './notes.css'
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, FilePlus2, Maximize2, PanelLeft, RotateCw, X } from 'lucide-react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { ArrowLeft, ArrowRight, FilePlus2, History, Library, Maximize2, MessageSquareQuote, PanelLeft, RotateCw, X } from 'lucide-react'
 import { emptyNoteTrash, fetchAnchorBacklinks, fetchAnchorContexts, fetchAnchorSentences, fetchAnchorStats, purgeNotePage, type NotePageKind } from '../../lib/notes-api'
 import { useConfirm } from '../../hooks/useConfirm'
 import { ancestorsOf, subtreeIds } from './note-model'
 import NotePageView from './NotePageView'
+import AnchorTimelineView, { TIMELINE_VIEW } from './AnchorTimelineView'
 import ContextLibraryView from './ContextLibraryView'
 import DocLibraryView from './DocLibraryView'
 import NoteSearch from './NoteSearch'
 import NoteSidebar, { CONTEXTS_VIEW, DOCS_VIEW, THOUGHTS_VIEW } from './NoteSidebar'
 import NoteTrash from './NoteTrash'
-import { announceIndexChanged, NOTES_ANCHOR_UNUSED_EVENT, NOTES_INDEX_CHANGED_EVENT, NOTES_OPEN_EVENT } from './notes-store'
+import { announceIndexChanged, NOTES_ANCHOR_UNUSED_EVENT, NOTES_INDEX_CHANGED_EVENT, NOTES_OPEN_EVENT, registerUnlinkAsker } from './notes-store'
 import { fillMissingContextPages } from './context-autofill'
 import { pageTitle } from './note-model'
 import DomainView, { DOMAINS_VIEW } from './DomainView'
 import { anchorOfMapView, REFS_NOT_LOADED, type AnchorRefs } from './anchor-domains'
 import ThoughtsView from './ThoughtsView'
 import { useNoteTree } from './use-note-tree'
+import { NoteTreeContext } from './note-tree-context'
 
 const SELECTED_KEY = 'slu.notes.selected'
 const EXPANDED_KEY = 'slu.notes.expanded'
@@ -49,6 +51,14 @@ const CLICK_FRESH_MS = 600
 const SPLIT_MIN = 0.22
 const SPLIT_MAX = 0.72
 
+/** 这几张特殊页面在共用顶部栏里的名字（和左栏里的叫法、图标一致） */
+const SPECIAL_TITLES: Readonly<Record<string, { readonly title: string; readonly icon: ReactNode }>> = {
+  [THOUGHTS_VIEW]: { title: '想法卡片', icon: <MessageSquareQuote size={12} /> },
+  [CONTEXTS_VIEW]: { title: '语境库·B站', icon: <Library size={12} /> },
+  [DOCS_VIEW]: { title: '本地笔记', icon: <Library size={12} /> },
+  [TIMELINE_VIEW]: { title: '锚点回溯', icon: <History size={12} /> },
+}
+
 export default function NotesView({ active = true }: {
   /** 笔记面板此刻是不是主舞台上显示的那一块（不是的时候不抢全局快捷键） */
   readonly active?: boolean
@@ -68,6 +78,8 @@ export default function NotesView({ active = true }: {
   const [trashAnchor, setTrashAnchor] = useState<HTMLElement | null>(null)
   const [trashKey, setTrashKey] = useState(0)
   const [confirm, confirmDialog] = useConfirm()
+  // 笔记里各处的「×」取消关联，都来这个确认框问一句
+  useEffect(() => registerUnlinkAsker((ask) => confirm({ ...ask, danger: true, confirmLabel: ask.confirmLabel ?? '取消关联' })), [confirm])
   // 从回收站点开的页面不在页面树里，别被「选中项无效 → 落到第一页」的兜底踢走
   const [viewingTrashed, setViewingTrashed] = useState<string | null>(null)
 
@@ -77,16 +89,21 @@ export default function NotesView({ active = true }: {
   const [split, setSplit] = useState<{ pageId: string; blockId?: string; tick: number } | null>(null)
   const inMapRef = useRef(false)
   const splitTrail = useRef<{ list: string[]; at: number }>({ list: [], at: -1 })
-  // 最近一次鼠标按下：按没按着 Ctrl、是不是按在右边那一栏里。打开页面时拿它决定放哪边
+  // 最近一次鼠标按下：按没按着 Ctrl。打开页面时拿它决定放哪边
   //（打开的请求是从各处发过来的一个事件，带不上这些，所以在这里统一记）
-  const lastClick = useRef({ at: 0, ctrl: false, inPane: false })
+  const lastClick = useRef({ at: 0, ctrl: false })
+  // 主人这会儿在哪一边操作：最近一次在笔记里按鼠标是不是按在右边那一栏里。
+  //   主人的话（2026-12-09）：「右侧栏的任何页面打开行为都要在右侧栏再次更替式打开」。
+  //   所以不看「刚刚点的」，看「在哪边」：那一栏里弹出来的菜单、悬浮面板、引用列表都挂在页面最外层（不在那一栏里面），
+  //   在它们里面点不改这个记号，从它们打开的页面照样换掉右边那一栏；等了一会儿才打开的（先存再开）也一样。
+  const paneActive = useRef(false)
+  const splitOpen = useRef(false)
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
-      lastClick.current = {
-        at: performance.now(),
-        ctrl: e.ctrlKey || e.metaKey,
-        inPane: e.target instanceof Element && e.target.closest('.nt-split-pane') != null,
-      }
+      lastClick.current = { at: performance.now(), ctrl: e.ctrlKey || e.metaKey }
+      const el = e.target instanceof Element ? e.target : null
+      if (el?.closest('.nt-split-pane')) paneActive.current = true
+      else if (el?.closest('.nt-root')) paneActive.current = false
     }
     window.addEventListener('mousedown', onDown, true)
     return () => window.removeEventListener('mousedown', onDown, true)
@@ -173,10 +190,10 @@ export default function NotesView({ active = true }: {
     [index],
   )
 
-  // 正在看哪个领域的树状图（那个锚点没了就落回「全部领域」）
+  // 正在看哪个领域的树状图（那个锚点没了就落回「树状锚点域」）
   const mapAnchor = anchorOfMapView(selectedId)
   const mapMissing = mapAnchor != null && !tree.loading && index.byId.get(mapAnchor)?.kind !== 'anchor'
-  const isSpecial = selectedId === THOUGHTS_VIEW || selectedId === CONTEXTS_VIEW || selectedId === DOCS_VIEW || selectedId === DOMAINS_VIEW || mapAnchor != null
+  const isSpecial = selectedId === THOUGHTS_VIEW || selectedId === CONTEXTS_VIEW || selectedId === DOCS_VIEW || selectedId === TIMELINE_VIEW || selectedId === DOMAINS_VIEW || mapAnchor != null
   // 实际显示的：两个固定入口照用；页面还在（或是从回收站点开的）就用它，否则落到第一个顶层页面
   //（首次进来 / 被删 / 本机记的 id 失效都走这条）
   const currentId = mapMissing ? DOMAINS_VIEW : tree.loading || isSpecial || (selectedId != null && (index.byId.has(selectedId) || viewingTrashed === selectedId))
@@ -254,16 +271,16 @@ export default function NotesView({ active = true }: {
     expandMany(ancestorsOf(id, index.byId).map((a) => a.id))
   }, [index, expandMany])
 
-  const open = useCallback((id: string, blockId?: string) => {
-    if (id === THOUGHTS_VIEW || id === CONTEXTS_VIEW || id === DOCS_VIEW || id === DOMAINS_VIEW || anchorOfMapView(id) != null) {
+  const open = useCallback((id: string, blockId?: string, side = false) => {
+    if (id === THOUGHTS_VIEW || id === CONTEXTS_VIEW || id === DOCS_VIEW || id === TIMELINE_VIEW || id === DOMAINS_VIEW || anchorOfMapView(id) != null) {
       setViewingTrashed(null)
       setSelectedId(id)
       return
     }
-    // 放到右边那一栏的三种情况：正看着树状图；按着 Ctrl 点的；就是在右边那一栏里面点的（那一栏里的链接留在那一栏里走）
+    // 放到右边那一栏的三种情况：正看着树状图；按着 Ctrl 点的；主人正在右边那一栏里操作（那一栏里打开什么都换掉那一栏）
     const click = lastClick.current
     const fresh = performance.now() - click.at < CLICK_FRESH_MS
-    if (inMapRef.current || (fresh && (click.ctrl || click.inPane))) {
+    if (side || inMapRef.current || (fresh && click.ctrl) || (splitOpen.current && paneActive.current)) {
       // 右边那一栏也有自己的「上一个 / 下一个」：在它里面看过的页面排成一串
       const t = splitTrail.current
       if (t.list[t.at] !== id) {
@@ -279,8 +296,8 @@ export default function NotesView({ active = true }: {
   // 编辑器里的链接块 / @页面 / # 引用 / 面包屑点了：切过去（带着块 id 就再跳到那一块）
   useEffect(() => {
     const onOpen = (e: Event) => {
-      const detail = (e as CustomEvent<{ id?: string; blockId?: string }>).detail
-      if (detail?.id) open(detail.id, detail.blockId)
+      const detail = (e as CustomEvent<{ id?: string; blockId?: string; side?: boolean }>).detail
+      if (detail?.id) open(detail.id, detail.blockId, detail.side === true)
     }
     window.addEventListener(NOTES_OPEN_EVENT, onOpen)
     return () => window.removeEventListener(NOTES_OPEN_EVENT, onOpen)
@@ -375,7 +392,7 @@ export default function NotesView({ active = true }: {
     // 正在看的页面在被删的子树里：先挪到父页面 / 相邻页面
     const viewedMap = anchorOfMapView(currentId)
     if (viewedMap && subtreeIds(id, index).has(viewedMap)) {
-      // 正在看的那张树状图的根在被删的子树里：回到全部领域
+      // 正在看的那张树状图的根在被删的子树里：回到树状锚点域
       setSelectedId(DOMAINS_VIEW)
     } else if (currentId && subtreeIds(id, index).has(currentId)) {
       const meta = index.byId.get(id)
@@ -446,8 +463,11 @@ export default function NotesView({ active = true }: {
 
   // 现在是不是在看某个领域的树状图（open 里要用：在图里打开的页面放到右边那一栏）
   inMapRef.current = anchorOfMapView(currentId) != null
+  splitOpen.current = split != null
+  if (!split) paneActive.current = false
 
   return (
+    <NoteTreeContext.Provider value={tree}>
     <div className="nt-root" data-side-hidden={sideHidden ? '1' : undefined}>
       <NoteSidebar
         tree={tree}
@@ -482,8 +502,20 @@ export default function NotesView({ active = true }: {
             <RotateCw size={14} />
           </button>
         </div>
-        {/* 领域、想法卡片、语境库这些页没有自己的顶条：给它们垫一条空的，四颗键才有地方放 */}
-        {(isSpecial || !currentId) && <div className="nt-topbar nt-topbar-bare" ref={setBarHost} />}
+        {/* 领域、想法卡片、语境库这些页没有自己的顶条：共用这一条。页面的名字一律写在这里（和普通页面的面包屑同一个样子），
+            页面里面不再另写大标题。树状锚点域自己把面包屑送进来（DomainView 的 topbarHost） */}
+        {(isSpecial || !currentId) && (
+          <div className="nt-topbar nt-topbar-bare" ref={setBarHost}>
+            {currentId && SPECIAL_TITLES[currentId] && (
+              <div className="nt-crumbs nt-crumbs-tight">
+                <span className="nt-crumb" data-current="1">
+                  <span className="nt-crumb-icon">{SPECIAL_TITLES[currentId].icon}</span>
+                  <span className="nt-crumb-title">{SPECIAL_TITLES[currentId].title}</span>
+                </span>
+              </div>
+            )}
+          </div>
+        )}
         <Fragment key={refreshTick}>
         {tree.error && (
           <div className="nt-error">
@@ -500,6 +532,8 @@ export default function NotesView({ active = true }: {
           <ContextLibraryView />
         ) : currentId === DOCS_VIEW ? (
           <DocLibraryView />
+        ) : currentId === TIMELINE_VIEW ? (
+          <AnchorTimelineView index={index} topbarHost={barHost} active={active} />
         ) : currentId === DOMAINS_VIEW || anchorOfMapView(currentId) != null ? (
           <div className="nt-split">
             <DomainView
@@ -594,5 +628,6 @@ export default function NotesView({ active = true }: {
       )}
       {confirmDialog}
     </div>
+    </NoteTreeContext.Provider>
   )
 }

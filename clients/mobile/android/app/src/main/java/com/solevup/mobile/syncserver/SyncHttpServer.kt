@@ -22,6 +22,8 @@ import java.io.FileInputStream
  *   GET  /api/ping                       → ApiEnvelope<{ deviceId, alias }>
  *   GET  /api/sync/chat?since=N&peer=ID  → ApiEnvelope<ChatSyncPage>（聊天记录增量分页）
  *   POST /api/sync/chat (body=ChatSyncPage JSON) → ApiEnvelope<SyncImportResult>
+ *   GET  /api/sync/chat-image/{id}       → 聊天图片文件（JPEG），没有返 404
+ *   GET  /api/sync/chat-audio?path=<会话 id>/<文件名>.wav → 聊天录音文件（WAV），没有返 404
  *   POST /api/sync/pair  → 拿配对码换令牌（规则见 SyncPairing）
  *   POST /api/sync/unpair → 对方解除了链接，这边也删掉
  *
@@ -52,6 +54,7 @@ class SyncHttpServer(
         session.method == Method.GET && uri == "/api/sync/chat" -> handleChatPage(session)
         session.method == Method.POST && uri == "/api/sync/chat" -> handleChatImport(session)
         session.method == Method.GET && uri.startsWith(CHAT_IMAGE_PREFIX) -> handleChatImage(uri.removePrefix(CHAT_IMAGE_PREFIX))
+        session.method == Method.GET && uri == "/api/sync/chat-audio" -> handleChatAudio(session)
         else -> envelopeError("not found: $uri")
       }
     } catch (e: Throwable) {
@@ -83,6 +86,16 @@ class SyncHttpServer(
       return newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "")
     }
     return newFixedLengthResponse(Response.Status.OK, "image/jpeg", FileInputStream(file), file.length())
+  }
+
+  /** 聊天录音文件（规则见 desktop chat_audio.rs；路径形状不对一律当作没有） */
+  private fun handleChatAudio(session: IHTTPSession): Response {
+    val path = session.parameters["path"]?.firstOrNull() ?: ""
+    val file = if (SyncProtocol.isChatAudioPath(path)) File(db.chatAudioDir, path) else null
+    if (file == null || !file.isFile) {
+      return newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "")
+    }
+    return newFixedLengthResponse(Response.Status.OK, "audio/wav", FileInputStream(file), file.length())
   }
 
   private fun unauthorized(): Response {

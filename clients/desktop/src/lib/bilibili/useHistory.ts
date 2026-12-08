@@ -63,6 +63,22 @@ export interface UseBiliHistoryReturn {
   setIntervalSeconds: (s: number) => void
 }
 
+/** 一轮同步最多往回翻这么多页（每页 ps 条） */
+const CATCHUP_PAGE_CAP = 100
+/** 水位往回留的余量：本机时钟和 B 站的差一点也不会漏 */
+const WATERMARK_MARGIN_S = 600
+const WATERMARK_KEY = 'slu.biliHistoryWatermark'
+
+function readWatermark(): number {
+  try {
+    const n = Number(localStorage.getItem(WATERMARK_KEY))
+    return Number.isFinite(n) && n > 0 ? n : 0
+  } catch { return 0 }
+}
+function writeWatermark(sec: number): void {
+  try { localStorage.setItem(WATERMARK_KEY, String(sec)) } catch { /* 记不下来就下一轮拿库里最新的一条当水位 */ }
+}
+
 export function useBiliHistory(options: UseBiliHistoryOptions = {}): UseBiliHistoryReturn {
   const { intervalSeconds: initInterval = 60, enabled = true, ps = 30 } = options
 
@@ -85,19 +101,59 @@ export function useBiliHistory(options: UseBiliHistoryOptions = {}): UseBiliHist
   // 重新排期（手动同步后从头计时用）；由下面的自动刷新 effect 填进来
   const armRef = useRef<(delayMs: number) => void>(() => {})
 
+  // 单次抓一页（同步 / fullScan 复用）
+  const fetchPage = useCallback(async (cursorMax: number, cursorViewAt: number) => {
+    return await invoke<{
+      upserted: number
+      cursor_max: number
+      cursor_view_at: number
+      items: ScanFeedItem[]
+    }>(
+      'fetch_bili_history',
+      { ps, cursorMax, cursorViewAt },
+    )
+  }, [ps])
+
+  // 查询 DB 里最大 view_at（=最近一次已知观看时间），无数据返回 0
+  const getDbMaxViewAt = useCallback(async (): Promise<number> => {
+    try {
+      const page = await fetchBiliHistoryDb(0, 1, false)
+      return page.items[0]?.view_at ?? 0
+    } catch { return 0 }
+  }, [])
+
+  // 一轮同步：从最新一页往回翻，一直翻到「上一次完整同步的时刻」为止。
+  //   以前每一轮只抓最新的一页（30 条）：只要有一段时间没同步上（应用关着、B 站窗口没了、手机上连着看了几十条），
+  //   中间那一段就永远漏掉，只有手动深度扫描才补得回来。启动时那次补齐一失败（窗口还没载好）也一样。
+  //   现在每一轮都拿「水位」对一下：水位 = 上一次完整同步开始的时刻，记在本机。这一页最旧的一条比水位还新，
+  //   说明中间还有没抓到的，就接着翻；翻到水位才算这一轮完整，再把水位往前挪。平常一页就到，和以前一样快。
+  //   没有水位（第一次用这个版本）时拿库里最新的一条当水位，和以前启动补齐的做法相同。
   const doFetch = useCallback(async () => {
     // 深度扫描占用 fetch_bili_history 通道，轮询/手动同步先让位
     if (scanningRef.current) return
     setIsLoading(true)
     setError(null)
     try {
-      const result = await invoke<{ upserted: number; cursor_max: number; cursor_view_at: number }>(
-        'fetch_bili_history', { ps, cursorMax: 0, cursorViewAt: 0 },
-      )
-      setCursor({ max: result.cursor_max, viewAt: result.cursor_view_at })
-      setHasMoreRemote(result.cursor_max > 0)
+      const startedAt = Math.floor(Date.now() / 1000)
+      const mark = readWatermark() || await getDbMaxViewAt()
+      let cMax = 0
+      let cVat = 0
+      let pages = 0
+      let reached = false
+      while (pages < CATCHUP_PAGE_CAP) {
+        const r = await fetchPage(cMax, cVat)
+        pages += 1
+        cMax = r.cursor_max
+        cVat = r.cursor_view_at
+        setCursor({ max: cMax, viewAt: cVat })
+        setHasMoreRemote(cMax > 0)
+        setLastUpdated(new Date())
+        // 翻到底了，或者这一页已经够到水位（没有水位 = 库是空的，抓一页就够）
+        if (cMax === 0 || mark === 0 || cVat <= mark) { reached = true; break }
+      }
       setWindowClosed(false)
-      setLastUpdated(new Date())
+      if (reached) writeWatermark(startedAt - WATERMARK_MARGIN_S)
+      else setError(`历史记录隔得太久，往回翻了 ${pages} 页还没接上，中间可能有漏的。点「深度扫描」补齐`)
 
       // 查询今日未关联活动的条目，触发 App.tsx 自动建档
       const now = new Date()
@@ -123,72 +179,11 @@ export function useBiliHistory(options: UseBiliHistoryOptions = {}): UseBiliHist
     } finally {
       setIsLoading(false)
     }
-  }, [ps])
-
-  // 单次抓一页（供 catchup / fullScan 复用，不动 lastUpdated/loading 状态由调用方掌控）
-  const fetchPage = useCallback(async (cursorMax: number, cursorViewAt: number) => {
-    return await invoke<{
-      upserted: number
-      cursor_max: number
-      cursor_view_at: number
-      items: ScanFeedItem[]
-    }>(
-      'fetch_bili_history',
-      { ps, cursorMax, cursorViewAt },
-    )
-  }, [ps])
-
-  // 查询 DB 里最大 view_at（=最近一次已知观看时间），无数据返回 0
-  const getDbMaxViewAt = useCallback(async (): Promise<number> => {
-    try {
-      const page = await fetchBiliHistoryDb(0, 1, false)
-      return page.items[0]?.view_at ?? 0
-    } catch { return 0 }
-  }, [])
-
-  // 增量补齐：从最新页一直翻到 cursor_view_at <= 上次最大 view_at（或撞到底）
-  // 仅在初始化时使用 — 默认 / 立即同步保持单页行为
-  const catchupToKnown = useCallback(async () => {
-    setIsLoading(true)
-    setError(null)
-    try {
-      const knownMax = await getDbMaxViewAt()
-      let cMax = 0, cVat = 0
-      let pages = 0
-      const PAGE_CAP = 30
-      while (pages < PAGE_CAP) {
-        const r = await fetchPage(cMax, cVat)
-        pages += 1
-        cMax = r.cursor_max
-        cVat = r.cursor_view_at
-        setCursor({ max: cMax, viewAt: cVat })
-        setHasMoreRemote(cMax > 0)
-        setLastUpdated(new Date())
-        if (cMax === 0) break
-        if (knownMax > 0 && cVat <= knownMax) break  // 已追上历史
-      }
-
-      // 触发自动建档
-      const now = new Date()
-      const todayStartSec = Math.floor(
-        new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() / 1000,
-      )
-      const dbPage = await fetchBiliHistoryDb(0, 50, true)
-      const todayUnlinked = dbPage.items.filter((i) => i.view_at >= todayStartSec && i.event_id === null)
-      if (todayUnlinked.length > 0) setNewItems(todayUnlinked)
-      setWindowClosed(false)
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e)
-      if (msg === 'BILI_WIN_CLOSED') { setWindowClosed(true); setError(null) }
-      else if (msg !== 'BILI_HISTORY_BUSY') { setError(msg); setWindowClosed(false) }
-    } finally {
-      setIsLoading(false)
-    }
   }, [fetchPage, getDbMaxViewAt])
 
-  // 初次加载：增量翻页到上次最大 view_at（或 DB 为空时仅抓一页）
+  // 初次加载：同步一轮（会一直翻到上次的水位）
   useEffect(() => {
-    if (enabled) catchupToKnown()
+    if (enabled) void doFetch()
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled])
 

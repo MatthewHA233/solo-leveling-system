@@ -11,6 +11,8 @@ mod notes;
 mod notes_api;
 mod notes_index;
 mod notes_loose;
+mod notes_md;
+mod notes_vault;
 mod jev;
 mod islands;
 mod protocol;
@@ -28,6 +30,7 @@ mod watch_rules;
 mod watch_schedule;
 mod sync_discovery;
 mod sync_engine;
+mod chat_audio;
 mod fish_tts;
 mod perception;
 mod qwen_asr;
@@ -348,8 +351,27 @@ async fn fetch_bili_history(
     cursor_max: Option<i64>,
     cursor_view_at: Option<i64>,
 ) -> Result<BiliSyncResult, String> {
-    let win = app.get_webview_window("bili-login")
-        .ok_or_else(|| "BILI_WIN_CLOSED".to_string())?;
+    // 窗口万一没了（旧版本里被点叉关掉过、或者创建失败）：悄悄在后台重建一个，等它把页面载进来再抓
+    let win = match app.get_webview_window("bili-login") {
+        Some(win) => win,
+        None => {
+            let made = with_dev_browser_args(tauri::WebviewWindowBuilder::new(
+                &app,
+                "bili-login",
+                tauri::WebviewUrl::External(
+                    "https://www.bilibili.com".parse().map_err(|e: url::ParseError| e.to_string())?
+                ),
+            ))
+            .title("B站 — 登录后可关闭此窗口")
+            .inner_size(1200.0, 800.0)
+            .visible(false)
+            .build()
+            .map_err(|_| "BILI_WIN_CLOSED".to_string())?;
+            log::info!("[Bili] 后台 WebView 不在了，已重建");
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            made
+        }
+    };
 
     let ps  = ps.unwrap_or(20).min(50);
     let max = cursor_max.unwrap_or(0);
@@ -1543,7 +1565,8 @@ async fn setup_fairy(app: tauri::AppHandle, radius: Option<f64>) -> Result<(), S
 
 // ── 音频文件持久化 ──
 
-/// 返回音频根目录（{data_local}/应用数据目录/audio/）
+/// 返回音频根目录（{data_local}/应用数据目录/audio/）。
+/// 这里的录音跟着聊天在设备之间同步，路径和文件名的规则见 chat_audio.rs，改了要同时改手机端
 fn audio_root() -> std::path::PathBuf {
     Database::default_data_dir().join("audio")
 }
@@ -2059,6 +2082,11 @@ pub fn run() {
                 if window.label() == "main" {
                     api.prevent_close();
                     let _ = window.emit("main-close-requested", ());
+                } else if window.label() == "bili-login" {
+                    // B 站这个窗口是后台抓历史记录用的：点叉只是藏起来，不销毁。
+                    // 以前点叉就真关了，之后每一轮自动同步都拿不到窗口（BILI_WIN_CLOSED），历史记录就不再拉了
+                    api.prevent_close();
+                    let _ = window.hide();
                 }
             }
         })
@@ -2143,6 +2171,7 @@ pub fn run() {
             get_fairy_workspace,
             save_audio_file,
             get_audio_dir,
+            chat_audio::existing_chat_audio,
             save_chat_image,
             read_chat_image,
             get_chat_image_dir,

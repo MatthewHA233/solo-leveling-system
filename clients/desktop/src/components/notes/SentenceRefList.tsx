@@ -3,11 +3,12 @@
 //   一个锚点的引用只读一次，各句自己挑属于它的；哪一页存了正文就重读。
 
 import { useEffect, useState } from 'react'
-import { FileText } from 'lucide-react'
+import { FileText, X } from 'lucide-react'
 import { fetchAnchorBacklinks, type Backlink } from '../../lib/notes-api'
 import AnchorWordText from './AnchorWordText'
 import { clipAround, pageTitle } from './note-model'
-import { NOTES_INDEX_CHANGED_EVENT, openNotePage, useNotePagesMap } from './notes-store'
+import { unciteMention } from './anchor-cite'
+import { confirmUnlink, NOTES_INDEX_CHANGED_EVENT, openNotePage, useNotePagesMap } from './notes-store'
 
 const EXCERPT_MAX = 160
 const RELOAD_DELAY_MS = 400
@@ -58,7 +59,8 @@ export default function SentenceRefList({ anchorId, sentenceId }: { readonly anc
   return (
     <div className="nt-sentence-refs" contentEditable={false}>
       {links.map((b) => (
-        <button key={`${b.pageId}:${b.blockId}:${b.thoughtId}`} type="button" className="nt-sentence-ref"
+        <div key={`${b.pageId}:${b.blockId}:${b.thoughtId}`} className="nt-unlink-row">
+        <button type="button" className="nt-sentence-ref"
           onClick={() => openNotePage(b.pageId, b.blockId)}>
           <span className="nt-sentence-ref-page">
             <span className="nt-crumb-icon">{b.pageIcon ?? <FileText size={11} />}</span>
@@ -70,7 +72,38 @@ export default function SentenceRefList({ anchorId, sentenceId }: { readonly anc
               : <AnchorWordText text={clipAround(b.blockText, b.word || word, EXCERPT_MAX)} word={b.word || word} />}
           </span>
         </button>
+        {/* 批注里的引用跟着批注走，不在这里取消 */}
+        {!b.thoughtId && <UnlinkKey link={b} anchorId={anchorId} word={word} />}
+        </div>
       ))}
     </div>
+  )
+}
+
+/** 一条引用右边的「×」：这段原文不再算在这一句名下。先弹确认框 */
+export function UnlinkKey({ link, anchorId, word }: { readonly link: Backlink; readonly anchorId: string; readonly word: string }) {
+  const pinned = link.sentenceId !== ''
+  const unlink = async () => {
+    const ok = await confirmUnlink(pinned
+      ? {
+          title: '取消关联',
+          question: `「${pageTitle({ title: link.pageTitle })}」里的这一段不再算在这一句名下。那个词仍然标成「${word}」，会回到「还没点到哪一句的引用」里。`,
+        }
+      : {
+          title: '取消关联',
+          question: `去掉「${pageTitle({ title: link.pageTitle })}」里这一处「${link.word || word}」的锚点标记。原文的字不会变，这一处会回到「提到」里。`,
+        })
+    if (!ok) return
+    try {
+      await unciteMention(link.pageId, link.blockId, anchorId, link.sentenceId, pinned ? 'unpin' : 'remove')
+    } catch (e) {
+      console.error('[Notes] 取消关联失败', e)
+      await confirmUnlink({ title: '没取消成', question: e instanceof Error ? e.message : String(e), confirmLabel: '知道了' })
+    }
+  }
+  return (
+    <button type="button" className="nt-unlink-key" aria-label="取消关联" data-tip="取消关联" onClick={(e) => { e.stopPropagation(); void unlink() }}>
+      <X size={12} />
+    </button>
   )
 }

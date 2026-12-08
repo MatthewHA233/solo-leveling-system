@@ -44,6 +44,7 @@ object SyncLog {
       "聊天消息" to r.chatMessages,
       "设置" to r.settings,
       "聊天图片" to r.chatImages,
+      "聊天录音" to r.chatAudio,
     ).filter { it.second > 0 }.map { "${it.first}×${it.second}" }
     if (parts.isEmpty()) return if (r.skipped > 0) "0 条（跳过 ${r.skipped}）" else "0 条"
     val skipNote = if (r.skipped > 0) " · 跳过 ${r.skipped}" else ""

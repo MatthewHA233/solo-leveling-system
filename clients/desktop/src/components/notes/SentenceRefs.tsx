@@ -6,6 +6,7 @@ import { FileText } from 'lucide-react'
 import { fetchAnchorBacklinks, type Backlink } from '../../lib/notes-api'
 import AnchorWordText from './AnchorWordText'
 import Floating from './Floating'
+import { UnlinkKey } from './SentenceRefList'
 import { pageTitle } from './note-model'
 import { openNotePage } from './notes-store'
 
@@ -36,7 +37,8 @@ export default function SentenceRefs({ anchorId, sentenceId, word, anchor, onClo
       {links && links.length === 0 && <div className="nt-search-empty">{sentenceId === undefined ? '还没有原文引用这个锚点' : '还没有原文引用这一句'}</div>}
       <div className="nt-refs-list">
         {(links ?? []).map((b) => (
-          <button key={`${b.pageId}:${b.blockId}:${b.thoughtId}`} type="button" className="nt-refs-item"
+          <div key={`${b.pageId}:${b.blockId}:${b.thoughtId}`} className="nt-unlink-row">
+          <button type="button" className="nt-refs-item"
             onClick={() => { openNotePage(b.pageId, b.blockId); onClose() }}>
             <span className="nt-refs-page">
               <span className="nt-crumb-icon">{b.pageIcon ?? <FileText size={12} />}</span>
@@ -44,6 +46,8 @@ export default function SentenceRefs({ anchorId, sentenceId, word, anchor, onClo
             </span>
             <span className="nt-refs-text"><AnchorWordText text={b.blockText} word={b.word || word} /></span>
           </button>
+          {!b.thoughtId && <span onClick={onClose}><UnlinkKey link={b} anchorId={anchorId} word={word} /></span>}
+          </div>
         ))}
       </div>
     </Floating>

@@ -401,6 +401,9 @@ pub struct SyncImportResult {
     /// 这一轮拉到的聊天图片文件（不进数据库）
     #[serde(default)]
     pub chat_images: usize,
+    /// 这一轮拉到的聊天录音文件（不进数据库）
+    #[serde(default)]
+    pub chat_audio: usize,
     #[serde(default)]
     pub plan_islands: usize,
     #[serde(default)]
@@ -2681,6 +2684,7 @@ impl Database {
             chat_messages: 0,
             settings: 0,
             chat_images: 0,
+            chat_audio: 0,
             plan_islands: 0,
             plan_island_checks: 0,
             skipped: 0,
@@ -3327,6 +3331,18 @@ impl Database {
         Ok(ids)
     }
 
+    /// 消息行上挂着的所有录音相对路径，新的在前（拉本机缺的录音文件用，规则见 chat_audio.rs）
+    pub async fn chat_audio_paths(&self) -> Result<Vec<String>, String> {
+        let conn = self.conn.lock().await;
+        let mut stmt = conn.prepare(
+            "SELECT audio_path FROM chat_messages
+             WHERE audio_path IS NOT NULL AND audio_path != ''
+             GROUP BY audio_path ORDER BY MAX(timestamp) DESC"
+        ).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0)).map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
     /// 获取会话的所有消息
     pub async fn get_chat_messages(&self, session_id: &str) -> Result<Vec<ChatMessage>, String> {
         let conn = self.conn.lock().await;
@@ -3372,8 +3388,14 @@ impl Database {
 
         for msg in req.messages {
             let id = msg.id.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| Uuid::new_v4().to_string());
-            // 同一个 id 再写一次只补本机才有的东西：回复一出完就落库（马上能推给对端），朗读的录音落盘后再补路径和时长。
-            // 补的这几项对端用不上（录音文件只在本机），不登记同步日志
+            // 同一个 id 再写一次只补后来才有的东西：回复一出完就落库（马上能推给对端），朗读的录音落盘后再补路径和时长。
+            // 补上录音路径要登记同步日志：对端凭这个路径来拉录音文件（规则见 chat_audio.rs）。只补用量的不登记，对端用不上
+            let gains_audio = msg.audio_path.as_deref().is_some_and(|p| !p.is_empty())
+                && conn.query_row(
+                    "SELECT audio_path IS NULL OR audio_path = '' FROM chat_messages WHERE id = ? AND session_id = ?",
+                    params![&id, session_id],
+                    |r| r.get::<_, bool>(0),
+                ).optional().map_err(|e| e.to_string())?.unwrap_or(false);
             conn.execute(
                 "INSERT INTO chat_messages (id, session_id, role, content, tool_calls, tool_call_id, name, timestamp, audio_path, duration_ms, usage_json, reasoning) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(id) DO UPDATE SET
@@ -3383,6 +3405,13 @@ impl Database {
                  WHERE session_id = excluded.session_id",
                 params![&id, session_id, &msg.role, &msg.content, &msg.tool_calls, &msg.tool_call_id, &msg.name, &msg.timestamp, &msg.audio_path, &msg.duration_ms, &msg.usage_json, &msg.reasoning],
             ).map_err(|e| e.to_string())?;
+            if gains_audio {
+                // chat_messages 没有 UPDATE 触发器，手动登记
+                conn.execute(
+                    "INSERT OR REPLACE INTO chat_sync_log (kind, entity_id) VALUES ('m', ?)",
+                    params![&id],
+                ).map_err(|e| e.to_string())?;
+            }
         }
 
         // 只增不减：本机时钟偏慢时写小了，对端已有的较大值不会再传回来，两端就一直不一致
@@ -3680,7 +3709,28 @@ impl Database {
                 continue;
             };
             if !chat_message_grows(row, local_content.as_deref(), local_reasoning.as_deref()) {
-                result.skipped += 1;
+                // 内容没变长，但对面补上了录音路径（朗读的录音落盘比回复晚）：只补路径和时长。
+                // 录音路径只有写这条消息的设备会填、填一次，所以「本地没有才补」两端结果一样。
+                // 手机端 SolevupDb.importChatPage 是同一规则
+                let fills_audio = row.audio_path.as_deref().is_some_and(|p| !p.is_empty())
+                    && tx.query_row(
+                        "SELECT audio_path IS NULL OR audio_path = '' FROM chat_messages WHERE id = ?",
+                        params![&row.id],
+                        |r| r.get::<_, bool>(0),
+                    ).map_err(|e| e.to_string())?;
+                if !fills_audio {
+                    result.skipped += 1;
+                    continue;
+                }
+                tx.execute(
+                    "UPDATE chat_messages SET audio_path = ?, duration_ms = COALESCE(?, duration_ms) WHERE id = ?",
+                    params![&row.audio_path, &row.duration_ms, &row.id],
+                ).map_err(|e| e.to_string())?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO chat_sync_log (kind, entity_id) VALUES ('m', ?)",
+                    params![&row.id],
+                ).map_err(|e| e.to_string())?;
+                result.chat_messages += 1;
                 continue;
             }
             tx.execute(

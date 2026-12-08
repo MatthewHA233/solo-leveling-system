@@ -44,6 +44,7 @@ function summarize(r: ImportResult): string {
   }
   if (r.settings > 0) parts.push(`设置 ${r.settings}`)
   if (r.chatImages > 0) parts.push(`聊天图片 ${r.chatImages}`)
+  if ((r.chatAudio ?? 0) > 0) parts.push(`聊天录音 ${r.chatAudio}`)
   return parts.length > 0 ? parts.join(' · ') : '无变化'
 }
 

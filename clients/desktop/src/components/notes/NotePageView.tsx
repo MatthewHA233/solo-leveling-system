@@ -7,7 +7,8 @@
 // ══════════════════════════════════════════════
 
 import { Component, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { ChevronRight, FileText, Hash, ImagePlus, Link2, Maximize2, MoreHorizontal, PanelRightClose, PanelRightOpen, PenLine, Plus, RotateCcw, Smile, Star, Trash2, Unlink, Upload, X } from 'lucide-react'
+import { mapViewId } from './anchor-domains'
+import { ChevronRight, FileText, Hash, ImagePlus, Link2, Maximize2, MoreHorizontal, Network, PanelRightClose, PanelRightOpen, PenLine, Plus, RotateCcw, Smile, Star, Trash2, Unlink, Upload, X } from 'lucide-react'
 import { fetchContextFeed } from '../../lib/local-api'
 import {
   fetchAnchorSentences, fetchNotePage, updateNotePage, uploadNoteAsset,
@@ -25,12 +26,12 @@ import NoteEditor from './editor/NoteEditor'
 import type { NoteEditorInstance } from './editor/note-schema'
 import MoveToPicker from './MoveToPicker'
 import { ancestorsOf, blocksToText, formatNoteTime, pageTitle } from './note-model'
-import { announceIndexChanged, NOTES_TRANSCRIPT_SEEK_EVENT, openNotePage, publishAnchorSentences, useNotePagesMap } from './notes-store'
+import { announceIndexChanged, NOTES_PAGE_REPLACED_EVENT, NOTES_TRANSCRIPT_SEEK_EVENT, openNotePage, publishAnchorSentences, registerPageFlusher, useNotePagesMap } from './notes-store'
 import { COVER_PRESETS, coverBackground } from './note-visuals'
 import { AnchorMark } from './editor/anchor-mark'
 import NoteSideColumn from './NoteSideColumn'
 import { refreshArticleSummary } from './article-summary'
-import { insertThought } from './editor/thought-marks'
+import { insertAnchorIntentAndPick } from './editor/anchor-intent'
 import { CONTEXTS_VIEW, DOCS_VIEW, THOUGHTS_VIEW } from './NoteSidebar'
 import { AI_DOC_SOURCE_KIND } from './DocLibraryView'
 import PopMenu from './PopMenu'
@@ -98,12 +99,17 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
   const treeRef = useRef(tree)
   useLayoutEffect(() => { treeRef.current = tree })
 
+  // 正文被外面整页换过了（树状图上写了一句、「提到」里引了一处）：reloadTick 加一，重读；
+  // 读回来以后 editorEpoch 跟上，编辑器照新正文重装一遍
+  const [reloadTick, setReloadTick] = useState(0)
+  const [editorEpoch, setEditorEpoch] = useState(0)
   useEffect(() => {
     let alive = true
     fetchNotePage(pageId)
       .then((p) => {
         if (!alive) return
         setPage(p)
+        setEditorEpoch(reloadTick)
         setTitle(p.title)
         setCover(p.cover)
         setFullWidth(p.fullWidth)
@@ -112,7 +118,7 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
       })
       .catch((e: unknown) => { if (alive) setLoadError(e instanceof Error ? e.message : String(e)) })
     return () => { alive = false }
-  }, [pageId])
+  }, [pageId, reloadTick])
 
   // 把攒着的改动写出去。leaving = 这一页要走了：'unmount' 切页（JS 还活着，普通请求照样发完，只是不再更新界面），
   // 'unload' 关窗（要 keepalive 才能发出去）
@@ -171,6 +177,27 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
     window.addEventListener('beforeunload', onUnload)
     return () => window.removeEventListener('beforeunload', onUnload)
   }, [flush])
+
+  // 别处要不开编辑器改这一页之前，会先叫这里把攒着的改动存掉
+  useEffect(() => registerPageFlusher(pageId, () => flush()), [pageId, flush])
+
+  // 这一页的正文被外面换过了：手里的旧正文作废（不能再存出去），重读
+  useEffect(() => {
+    const onReplaced = (e: Event) => {
+      if ((e as CustomEvent<string>).detail !== pageId) return
+      if (timerRef.current != null) {
+        window.clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+      contentDirtyRef.current = false
+      const { content: _content, contentText: _text, ...rest } = pendingRef.current
+      pendingRef.current = rest
+      setSaveState('saved')
+      setReloadTick((t) => t + 1)
+    }
+    window.addEventListener(NOTES_PAGE_REPLACED_EVENT, onReplaced)
+    return () => window.removeEventListener(NOTES_PAGE_REPLACED_EVENT, onReplaced)
+  }, [pageId])
 
   const onEditorChange = useCallback(() => {
     contentDirtyRef.current = true
@@ -385,6 +412,7 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
       {!embedded && <PageTopBar
         crumbs={[...(homeCrumb ? [homeCrumb] : []), ...crumbs.map((c) => ({ id: c.id, icon: c.icon, title: pageTitle(c) }))]}
         current={{ icon, title: pageTitle({ title }) }}
+        mapId={!trashed && kind === 'anchor' ? mapViewId(crumbs.find((c) => c.kind === 'anchor')?.id ?? pageId) : null}
         saveState={trashed ? null : saveState}
         editedAt={live?.updatedAt ?? page.updatedAt}
         favorite={favorite}
@@ -398,7 +426,7 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
         sideAvailable={sideAvailable}
         sideOpen={sideOpen}
         onToggleSide={toggleSide}
-        onInsertIntent={() => { const ed = editorRef.current; if (ed) insertThought(ed.prosemirrorView) }}
+        onInsertIntent={() => { const ed = editorRef.current; if (ed?.prosemirrorView) insertAnchorIntentAndPick(ed.prosemirrorView) }}
         onToggleFullWidth={toggleFullWidth}
         // 先把最后的改动写进去再删，不然删完再写会被后端拒（回收站里的页不能改）
         onTrash={() => { void flush().then(() => onTrash(pageId)) }}
@@ -466,7 +494,7 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
           <div className="nt-doc-part" style={{ display: kind === 'anchor' && anchorMode === 'map' ? 'none' : 'contents' }}>
           <EditorBoundary>
             <NoteEditor
-              key={pageId}
+              key={`${pageId}:${editorEpoch}`}
               pageId={pageId}
               pageKind={kind}
               initialContent={page.content}
@@ -516,6 +544,8 @@ function localNow(): string {
 function PageTopBar(props: {
   readonly crumbs: readonly { id: string; icon: string | null; title: string }[]
   readonly current: { icon: string | null; title: string }
+  /** 锚点页：它所在那个领域的树状图（点键回去）；别的页面是 null */
+  readonly mapId: string | null
   readonly saveState: SaveState | null
   readonly editedAt: string
   readonly favorite: boolean
@@ -551,6 +581,14 @@ function PageTopBar(props: {
           <span className="nt-crumb-icon">{props.current.icon ?? <FileText size={12} />}</span>
           <span className="nt-crumb-title">{props.current.title}</span>
         </span>
+        {props.mapId && (
+          <Tooltip content="回到树状图">
+            <button type="button" className="ti-key nt-icon-key nt-crumb-map" aria-label="回到树状图"
+              onClick={() => { if (props.mapId) openNotePage(props.mapId) }}>
+              <Network size={13} />
+            </button>
+          </Tooltip>
+        )}
       </div>
 
       {props.saveState && (
@@ -583,7 +621,7 @@ function PageTopBar(props: {
               <Star size={13} />
             </button>
           </Tooltip>
-          <Tooltip content="插入锚点意图：在正文里光标所在的地方放下一条（Ctrl+Shift+M）">
+          <Tooltip content="插入锚点意图：在光标处放一个紫色的锚点词，再把说它的句子画上波浪线">
             <button type="button" className="ti-key nt-icon-key" aria-label="插入锚点意图"
               // 不让它抢走正文里的光标
               onMouseDown={(e) => e.preventDefault()}

@@ -3,6 +3,7 @@
 // 核心：昼夜表 + AI 聊天整理
 // ══════════════════════════════════════════════
 
+import { publishSelectedDay, registerSelectedDaySetter } from './lib/selected-day'
 import { memo, useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { Boxes, ChevronLeft, ChevronRight, PictureInPicture2, Settings, X } from 'lucide-react'
 import BiliIcon from './components/icons/BiliIcon'
@@ -54,6 +55,7 @@ import { createUserMessage, getMessageText, isAssistantMessage, userContentWithI
 import {
   CHAT_IMAGES_UPDATED, chatImageUrl, initChatImages, loadRestoredImages, parseImageMarker, withImageMarker, type PendingImage,
 } from './lib/agent/chat-images'
+import { CHAT_AUDIO_UPDATED, chatAudioHere } from './lib/agent/chat-audio'
 import type { Message } from './lib/llm/types'
 import type { ApiRequestSnapshot } from './lib/llm/api'
 
@@ -243,7 +245,10 @@ function clampFairyScale(value: unknown): number {
 
 // ── Session 持久化：格式转换 ──
 
-function sessionMessagesToChatMessages(msgs: readonly SessionMessage[], audioDir = ''): ChatMessage[] {
+/** audioHere = 录音文件在这台电脑上的那些路径（lib/agent/chat-audio.ts）；没给就当作都在 */
+function sessionMessagesToChatMessages(
+  msgs: readonly SessionMessage[], audioDir = '', audioHere: ReadonlySet<string> | null = null,
+): ChatMessage[] {
   const out: ChatMessage[] = []
   for (const m of msgs) {
     // 压缩摘要显示成一条提示，点开能看；工具记录还原成一次调用一行
@@ -260,8 +265,9 @@ function sessionMessagesToChatMessages(msgs: readonly SessionMessage[], audioDir
       continue
     }
     const { ids: imageIds, text: content } = parseImageMarker((m.content ?? '').trim())
-    // 音频气泡：即使没有文字也要还原（content 可能是 transcript）
-    const hasAudio = !!(m.audioPath && audioDir)
+    // 音频气泡：即使没有文字也要还原（content 可能是 transcript）。
+    // 别的设备录的语音，文件还没同步到这台电脑时不给播放地址，只显示文字
+    const hasAudio = !!(m.audioPath && audioDir) && (!audioHere || audioHere.has(m.audioPath as string))
     if (!content && !hasAudio && imageIds.length === 0) continue
 
     const audioUrl = hasAudio
@@ -419,6 +425,12 @@ const NOOP = () => {}
 export default function App() {
   // ── Data ──
   const [selectedDate, setSelectedDate] = useState(new Date())
+  // 顶栏的日期也给笔记的「锚点回溯」用（lib/selected-day.ts）
+  useEffect(() => { publishSelectedDay(selectedDate) }, [selectedDate])
+  useEffect(() => {
+    registerSelectedDaySetter(setSelectedDate)
+    return () => registerSelectedDaySetter(null)
+  }, [])
   const [datePickerOpen, setDatePickerOpen] = useState(false)
   const dateAnchorRef = useRef<HTMLButtonElement | null>(null)
   const [activityPalette, setActivityPalette] = useState<ActivityPalette>({ categories: [], tags: [] })
@@ -907,7 +919,8 @@ export default function App() {
         titleFlow.reset(sessionId, restoredTitle, countUserMessages(state.messages))
 
         if (state.messages.length > 0) {
-          setChatMessages(sessionMessagesToChatMessages(state.messages, audioDir))
+          const audioHere = await chatAudioHere(state.messages)
+          setChatMessages(sessionMessagesToChatMessages(state.messages, audioDir, audioHere))
           conversationRef.current = restoreLLMHistory(state.messages, await loadRestoredImages(state.messages))
         }
       } catch {
@@ -1175,7 +1188,7 @@ export default function App() {
       const { listen } = await import('@tauri-apps/api/event')
       if (cancelled) return
       // 拆解 SyncImportResult / SyncRoundResult 成简洁中文行
-      const fmtImport = (r: { activity_categories?: number; activity_tags?: number; activity_blocks?: number; plan_nodes?: number; planned_blocks?: number; plan_islands?: number; plan_island_checks?: number; model_call_log?: number; model_api_keys?: number; model_free_quota?: number; feature_bindings?: number; model_registry?: number; chat_sessions?: number; chat_messages?: number; settings?: number; chat_images?: number; skipped?: number } | null | undefined): string => {
+      const fmtImport = (r: { activity_categories?: number; activity_tags?: number; activity_blocks?: number; plan_nodes?: number; planned_blocks?: number; plan_islands?: number; plan_island_checks?: number; model_call_log?: number; model_api_keys?: number; model_free_quota?: number; feature_bindings?: number; model_registry?: number; chat_sessions?: number; chat_messages?: number; settings?: number; chat_images?: number; chat_audio?: number; skipped?: number } | null | undefined): string => {
         if (!r) return '0 条'
         const parts: string[] = []
         if (r.activity_categories) parts.push(`分类×${r.activity_categories}`)
@@ -1194,6 +1207,7 @@ export default function App() {
         if (r.chat_messages) parts.push(`聊天消息×${r.chat_messages}`)
         if (r.settings) parts.push(`设置×${r.settings}`)
         if (r.chat_images) parts.push(`聊天图片×${r.chat_images}`)
+        if (r.chat_audio) parts.push(`聊天录音×${r.chat_audio}`)
         if (parts.length === 0) return r.skipped ? `0 条（跳过 ${r.skipped}）` : '0 条'
         const skipNote = r.skipped ? ` · 跳过 ${r.skipped}` : ''
         return parts.join(' + ') + skipNote
@@ -1301,6 +1315,7 @@ export default function App() {
               applySyncedSettings().catch((err) => console.warn('[Sync] 读取同步设置失败', err))
             }
             if ((pulled?.chat_images ?? 0) > 0) window.dispatchEvent(new Event(CHAT_IMAGES_UPDATED))
+            if ((pulled?.chat_audio ?? 0) > 0) window.dispatchEvent(new Event(CHAT_AUDIO_UPDATED))
             if ((pulled?.chat_sessions ?? 0) + (pulled?.chat_messages ?? 0) > 0) chatSyncRef.current()
             if ((pulled?.plan_islands ?? 0) + (pulled?.plan_island_checks ?? 0) > 0) reloadIslands()
             // AUDIT-035：pulledCount 也必须包含模型 4 表，否则纯模型同步时
@@ -1362,6 +1377,10 @@ export default function App() {
         // 对端直推来的消息带图，文件刚拉到：让占位的图重新加载
         listen('sync:chat-images', () => {
           window.dispatchEvent(new Event(CHAT_IMAGES_UPDATED))
+        }),
+        // 对端直推来的语音消息，录音文件刚拉到：给气泡补上播放地址
+        listen('sync:chat-audio', () => {
+          window.dispatchEvent(new Event(CHAT_AUDIO_UPDATED))
         }),
       ])
       if (cancelled) {
@@ -3317,6 +3336,7 @@ export default function App() {
     try {
       const msgs = await fetchSessionMessages(sessionId)
       const restoredImages = await loadRestoredImages(msgs)
+      const audioHere = await chatAudioHere(msgs)
       // 正在回复就先停掉（生成和朗读）：切走之后它不该继续出声
       if (replyControlRef.current) {
         replyControlRef.current.interrupt()
@@ -3333,7 +3353,7 @@ export default function App() {
       compactor.reset()
       conversationRef.current = restoreLLMHistory(msgs, restoredImages)
       revokeTrackedBlobAudioUrls()
-      setChatMessages(sessionMessagesToChatMessages(msgs, audioDirRef.current))
+      setChatMessages(sessionMessagesToChatMessages(msgs, audioDirRef.current, audioHere))
       performJump()
     } catch {
       // 加载失败静默忽略
@@ -3389,6 +3409,8 @@ export default function App() {
       return
     }
     const rows = await fetchSessionMessages(sid)
+    // 刚推过来的语音，录音文件多半还没拉到：先只显示文字，文件到了由 attachArrivedAudio 补上
+    const audioHere = await chatAudioHere(rows)
     if (sid !== sessionIdRef.current) return
     if (isProcessingRef.current) {
       pendingChatSyncRef.current = true
@@ -3415,8 +3437,43 @@ export default function App() {
     const fresh = unseen.filter((r) => !isCompactSummaryRow(r))
     if (fresh.length === 0) return
     conversationRef.current = [...conversationRef.current, ...rowsToLLMMessages(fresh)]
-    setChatMessages((prev) => [...prev, ...sessionMessagesToChatMessages(fresh, audioDirRef.current)])
+    setChatMessages((prev) => [...prev, ...sessionMessagesToChatMessages(fresh, audioDirRef.current, audioHere)])
   }, [applySessionTitle])
+
+  // ── 别的设备录的语音，文件刚同步到这台电脑：给当前会话里还没有播放地址的那几条补上（规则见 lib/agent/chat-audio.ts）──
+  const attachArrivedAudio = useCallback(async () => {
+    const sid = sessionIdRef.current
+    const audioDir = audioDirRef.current
+    if (!sid || !audioDir) return
+    const rows = (await fetchSessionMessages(sid)).filter((r) => r.audioPath && (r.role === 'user' || r.role === 'assistant'))
+    const here = await chatAudioHere(rows)
+    if (sid !== sessionIdRef.current || !here || here.size === 0) return
+    // 界面上的消息不带库里的 id，按「角色 + 时间」认
+    const keyOf = (role: string, timestamp: string) => `${role === 'user' ? 'user' : 'agent'}|${timestamp}`
+    const arrived = new Map(rows.flatMap((r) => (r.audioPath && here.has(r.audioPath) ? [[keyOf(r.role, r.timestamp), r] as const] : [])))
+    setChatMessages((prev) => {
+      let changed = false
+      const next = prev.map((m) => {
+        if (m.audioUrl || m.tool || m.role === 'system') return m
+        const row = arrived.get(keyOf(m.role, m.timestamp))
+        if (!row?.audioPath) return m
+        changed = true
+        return {
+          ...m,
+          audioUrl: convertFileSrc(`${audioDir}/${row.audioPath}`),
+          ...(row.durationMs != null ? { durationMs: row.durationMs } : {}),
+          ...(m.content ? { transcript: m.content } : {}),
+        }
+      })
+      return changed ? next : prev
+    })
+  }, [])
+
+  useEffect(() => {
+    const onArrived = () => { attachArrivedAudio().catch((err) => console.warn('[Chat] 补录音地址失败', err)) }
+    window.addEventListener(CHAT_AUDIO_UPDATED, onArrived)
+    return () => window.removeEventListener(CHAT_AUDIO_UPDATED, onArrived)
+  }, [attachArrivedAudio])
 
   useEffect(() => {
     chatSyncRef.current = () => {

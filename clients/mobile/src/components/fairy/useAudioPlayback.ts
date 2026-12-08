@@ -4,8 +4,10 @@
 // 原生层换一条播放时不会给上一条发 playback_end，这里记住「谁在放」，
 // 别的气泡开始放时把自己复位。
 //
-// 桌面端录的语音同步过来只有 audio_path，文件不在这台手机上：
-// playAudioFile 会 reject。这不是错误，记下来后这条气泡就只显示提示，不再报错。
+// 别的设备录的语音，消息先同步过来（带 audio_path），录音文件随后由原生层另外拉
+// （SyncClient.kt pullChatAudio，规则见 desktop chat_audio.rs）。文件还没到时
+// playAudioFile 会 reject。这不是错误，记下来后这条气泡就只显示提示，不再报错；
+// 原生层拉到新的录音文件（SolevupDbChanged 的 changed.chatAudio > 0）就把记下的清掉，可以再试。
 // ══════════════════════════════════════════════
 
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -67,9 +69,19 @@ export function useAudioPlayback(path: string | null | undefined): AudioPlayback
       setPlaying(false)
       if (e.error) setProblem(AUDIO_PLAY_FAILED)
     })
+    // 同步拉到了新的录音文件：之前「不在这台设备上」的可以再试
+    const arrived = DeviceEventEmitter.addListener(
+      'SolevupDbChanged',
+      (e: { changed?: { chatAudio?: number } } | null) => {
+        if ((e?.changed?.chatAudio ?? 0) <= 0) return
+        missingPaths.clear()
+        setProblem((prev) => (prev === AUDIO_NOT_ON_DEVICE ? null : prev))
+      },
+    )
     return () => {
       ownerListeners.delete(onOwner)
       sub.remove()
+      arrived.remove()
       // 气泡卸载（切会话）：自己在放就停掉
       if (activeOwner === owner) {
         activeOwner = null

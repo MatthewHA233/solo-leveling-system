@@ -32,6 +32,8 @@ export type ImportResult = {
   modelRegistry: number
   settings: number
   chatImages: number
+  /** 这一轮拉到的聊天录音文件；旧版原生层不带这个字段 */
+  chatAudio?: number
   skipped: number
 }
 

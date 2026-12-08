@@ -167,6 +167,7 @@ class SyncServerModule(private val reactContext: ReactApplicationContext) :
         putInt("modelRegistry", result.modelRegistry)
         putInt("settings", result.settings)
         putInt("chatImages", result.chatImages)
+        putInt("chatAudio", result.chatAudio)
         putInt("skipped", result.skipped)
       })
     })

@@ -26,12 +26,13 @@ import { announceIndexChanged, getNotePagesMap, openNotePage, setBlockDropHandle
 import { NoteSideMenu } from './BlockActionsMenu'
 import { NoteContextMenu } from './NoteContextMenu'
 import { AnchorHoverPanel } from './AnchorHoverPanel'
+import { IntentInk } from './intent-ink'
 import { markAnchor, selectionForAnchor } from './anchor-highlight'
-import { CondenseExtension } from './condense'
 import { AnchorMark } from './anchor-mark'
 import { inlineToPlainText, NoteBlockActionsContext, withoutIds, type NoteBlockActions } from './block-actions'
 import { insertColumns, noteDropCursor } from './columns'
 import { noteSchema, type NoteEditorInstance, type NotePartialBlock } from './note-schema'
+import { insertAnchorIntentAndPick } from './anchor-intent'
 import { CJK_SLASH, isEmptyLine, withPinyinAliases } from './slash-aliases'
 import {
   insertThought, removeSelectionFromThought, removeThought,
@@ -90,7 +91,7 @@ export default function NoteEditor({ pageId, pageKind, initialContent, readOnly,
     initialContent: initialContent.length > 0 ? (initialContent as NotePartialBlock[]) : undefined,
     uploadFile: async (file: File) => (await uploadNoteAsset(file, pageId)).url,
     resolveFileUrl: async (url: string) => resolveNoteAssetUrl(url),
-    extensions: [syntaxHighlighter, ThoughtExtension(), CondenseExtension()],
+    extensions: [syntaxHighlighter, ThoughtExtension()],
     tabBehavior: 'prefer-indent',
     // 落点线：信号橙；拖到块的左右边缘画竖线 = 放成并排分栏（见 columns.ts）
     dropCursor: noteDropCursor,
@@ -180,7 +181,15 @@ export default function NoteEditor({ pageId, pageKind, initialContent, readOnly,
       icon: <CircleHelp size={18} />,
       onItemClick: () => { insertOrUpdateBlockForSlashMenu(editor, { type: 'topic' }) },
     }
-    const anchorItems = pageKind === 'anchor' ? [topic, sentence, thought] : [thought]
+    const anchorIntent: DefaultReactSuggestionItem = {
+      title: '锚点意图',
+      subtext: '原文里没有那个词时用它：选一个锚点，再给相关的句子画上波浪线',
+      aliases: ['intent', 'yitu', 'yt', 'maodianyitu', 'mdyt', '意图', '锚点意图', '画线'],
+      group: '锚点与批注',
+      icon: <Hash size={18} />,
+      onItemClick: () => { insertAnchorIntentAndPick(editor.prosemirrorView) },
+    }
+    const anchorItems = pageKind === 'anchor' ? [topic, sentence, thought, anchorIntent] : [thought, anchorIntent]
     return filterSuggestionItems([...items, ...anchorItems, subPage, ...columnItems], query)
   }, [editor, createChildFromSlash, pageKind])
 
@@ -395,6 +404,8 @@ export default function NoteEditor({ pageId, pageKind, initialContent, readOnly,
   return (
     <NoteBlockActionsContext.Provider value={readOnly ? null : actions}>
       <div onKeyDownCapture={onKeyDownCapture} onContextMenu={readOnly ? undefined : openContextMenu}>
+        {/* 锚点意图画的线和箭头（手画的样子），叠在正文上 */}
+        <IntentInk />
         <BlockNoteView
           editor={editor}
           theme="dark"

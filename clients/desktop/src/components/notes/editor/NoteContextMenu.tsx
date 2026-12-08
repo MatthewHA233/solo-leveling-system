@@ -1,13 +1,14 @@
 // ══════════════════════════════════════════════
 // 正文里的右键菜单（照 Notion）：不用浏览器自带的那个。
-//   上半：和文字有关的（剪切 / 复制 / 粘贴、插入锚点意图 / 批注、设为锚点）
+//   上半：和文字有关的（剪切 / 复制 / 粘贴、批注、插入锚点意图、设为锚点）
 //   下半：和块有关的（删除 / 创建副本 / 转换成 ▸ / 移动到），作用在光标所在的块；选中了好几块就作用在整片
 //   「转换成」点开是第二层（同一个浮层里换一页），不再往旁边弹子菜单。
 // ══════════════════════════════════════════════
 
 import { useContext, useMemo, useState } from 'react'
-import { ArrowLeft, ClipboardPaste, Copy, CopyPlus, CornerDownRight, MessageSquareQuote, Repeat2, Scissors, Trash2 } from 'lucide-react'
+import { ArrowLeft, ClipboardPaste, Copy, CopyPlus, CornerDownRight, MessageSquareQuote, Repeat2, Scissors, Spline, Trash2 } from 'lucide-react'
 import PopMenu, { type PopMenuEntry } from '../PopMenu'
+import { insertAnchorIntentAndPick } from './anchor-intent'
 import { AnchorMark } from './anchor-mark'
 import { blockLabel, convertBlock, isConvertible, isCurrent, TURN_INTO, type AnyBlock } from './turn-into'
 import { NoteBlockActionsContext } from './block-actions'
@@ -86,10 +87,17 @@ export function NoteContextMenu({ editor, at, onMakeAnchor, onError, onClose }: 
     { key: 'paste', label: '粘贴', icon: ClipboardPaste, hint: 'Ctrl+V', onSelect: () => { void paste() } },
     'sep',
     {
-      key: 'intent',
-      label: '在这里批注（插入锚点意图）',
+      key: 'thought',
+      label: '在这里批注',
       icon: MessageSquareQuote,
+      hint: 'Ctrl+Shift+M',
       onSelect: () => { if (editor.prosemirrorView) insertThought(editor.prosemirrorView) },
+    },
+    {
+      key: 'intent',
+      label: '在这里插入锚点意图',
+      icon: Spline,
+      onSelect: () => { if (editor.prosemirrorView) insertAnchorIntentAndPick(editor.prosemirrorView) },
     },
     ...(hasSelection ? [
       { key: 'anchor', label: '设为锚点', icon: IntentIcon, hint: 'Ctrl+Shift+R', onSelect: onMakeAnchor },

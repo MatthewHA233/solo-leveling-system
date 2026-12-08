@@ -151,7 +151,6 @@ export default function ContextLibraryView() {
   return (
     <div className="nt-library">
       <header className="nt-library-head">
-        <div className="nt-thoughts-title">语境库·B站</div>
         <span className="nt-kind-note">
           {rows.length} 个语境 · {withThoughts} 个留过批注
           {filling.total > 0 ? ` · 正在自动生成页面 ${filling.done}/${filling.total}` : ''}

@@ -10,7 +10,7 @@ import { clearMentionMutes, fetchAnchorMentions, muteMention, updateNotePage, ty
 import AnchorWordText from './AnchorWordText'
 import MentionCite from './MentionCite'
 import { formatNoteTime, pageTitle } from './note-model'
-import { NOTES_INDEX_CHANGED_EVENT, openNotePage } from './notes-store'
+import { confirmUnlink, NOTES_INDEX_CHANGED_EVENT, openNotePage } from './notes-store'
 
 const RELOAD_DELAY_MS = 400
 /** 一个页面先露几处，其余的点开再看 */
@@ -137,7 +137,10 @@ export default function AnchorMentions({ anchorId, title, aliases: initialAliase
           <span key={a} className="nt-alias-chip">
             {a}
             {!readOnly && (
-              <button type="button" className="nt-alias-x" aria-label={`去掉「${a}」`} onClick={() => { void saveAliases(aliases.filter((x) => x !== a)) }}>
+              <button type="button" className="nt-alias-x" aria-label={`去掉「${a}」`} onClick={() => {
+                void confirmUnlink({ title: '去掉这个说法', question: `「${a}」不再算「${title}」的另一种说法，找「提到」时不再带上它。`, confirmLabel: '去掉' })
+                  .then((ok) => { if (ok) void saveAliases(aliases.filter((x) => x !== a)) })
+              }}>
                 <X size={11} />
               </button>
             )}

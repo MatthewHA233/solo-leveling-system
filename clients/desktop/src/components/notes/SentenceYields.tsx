@@ -8,7 +8,7 @@ import { Plus, Sprout, X } from 'lucide-react'
 import { createNotePage } from '../../lib/notes-api'
 import Floating from './Floating'
 import { pageTitle } from './note-model'
-import { announcePagesChanged, openNotePage, useNotePagesMap } from './notes-store'
+import { announcePagesChanged, confirmUnlink, openNotePage, useNotePagesMap } from './notes-store'
 
 const MAX_YIELDS = 12
 const SUGGEST_LIMIT = 7
@@ -51,6 +51,11 @@ export default function SentenceYields({ homeAnchorId, yields, editable, onChang
       .slice(0, SUGGEST_LIMIT)
   }, [pages, query, yields, homeAnchorId])
   const exact = suggestions.find((p) => p.title.trim().toLowerCase() === query)
+
+  const dropYield = async (id: string) => {
+    const ok = await confirmUnlink({ title: '取消关联', question: `这一句不再算产生了「${pageTitle(pages.get(id))}」。那个锚点本身还在。` })
+    if (ok) onChange(yields.filter((x) => x !== id))
+  }
 
   const add = (id: string) => {
     closeDraft()
@@ -106,7 +111,7 @@ export default function SentenceYields({ homeAnchorId, yields, editable, onChang
               <span key={id} className="nt-alias-chip nt-yield-chip">
                 <button type="button" className="nt-yield-name" onClick={() => openNotePage(id)}>{pageTitle(pages.get(id))}</button>
                 {editable && (
-                  <button type="button" className="nt-alias-x" aria-label="不算它产生的" onClick={() => onChange(yields.filter((x) => x !== id))}>
+                  <button type="button" className="nt-alias-x" aria-label="不算它产生的" onClick={() => { void dropYield(id) }}>
                     <X size={11} />
                   </button>
                 )}
@@ -126,6 +131,17 @@ export default function SentenceYields({ homeAnchorId, yields, editable, onChang
     )
   }
 
+  // 还没标过词、也没在打字：不占一行（以前这里藏着一个透明的按钮，白白撑出一截空白）。
+  // 只在句子那一行的末尾放一颗小键，悬停这一句才出现
+  if (shown.length === 0 && draft == null) {
+    return (
+      <button type="button" className="nt-sentence-pic" contentEditable={false} aria-label="这一句产生了哪个词" data-tip="这一句产生了哪个词"
+        onClick={() => { setDraft(''); setActive(0) }}>
+        <Sprout size={13} />
+      </button>
+    )
+  }
+
   return (
     <div className="nt-yields" contentEditable={false}>
       {(shown.length > 0 || draft != null) && <span className="nt-yields-label"><Sprout size={12} />产生</span>}
@@ -133,7 +149,7 @@ export default function SentenceYields({ homeAnchorId, yields, editable, onChang
         <span key={id} className="nt-alias-chip nt-yield-chip">
           <button type="button" className="nt-yield-name" onClick={() => openNotePage(id)}>{pageTitle(pages.get(id))}</button>
           {editable && (
-            <button type="button" className="nt-alias-x" aria-label="不算它产生的" onClick={() => onChange(yields.filter((x) => x !== id))}>
+            <button type="button" className="nt-alias-x" aria-label="不算它产生的" onClick={() => { void dropYield(id) }}>
               <X size={11} />
             </button>
           )}

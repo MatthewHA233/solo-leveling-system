@@ -314,6 +314,7 @@ pub(crate) fn init_note_tables(conn: &Connection) -> Result<(), String> {
     "#).map_err(|e| format!("创建笔记表失败: {}", e))?;
     index::init_index_tables(conn)?;
     crate::notes_loose::init_tables(conn)?;
+    crate::notes_vault::init_tables(conn)?;
     // 「结点」这个种类没有了：老的结点就是一个空着的锚点，原地改种类，别的都不动
     match conn.execute("UPDATE note_pages SET kind = 'anchor' WHERE kind = 'group'", []) {
         Ok(0) => {}
@@ -1108,6 +1109,11 @@ impl Database {
     pub async fn notes_clear_mention_mutes(&self, anchor_id: &str) -> Result<(), String> {
         let conn = self.conn.lock().await;
         index::clear_mention_mutes(&conn, anchor_id)
+    }
+
+    pub async fn notes_anchor_timeline(&self, before: Option<&str>, limit: i64) -> Result<Vec<index::AnchorEvent>, String> {
+        let conn = self.conn.lock().await;
+        index::anchor_timeline(&conn, before, limit)
     }
 
     pub async fn notes_anchor_origins(&self, anchor_id: &str) -> Result<Vec<index::Origin>, String> {

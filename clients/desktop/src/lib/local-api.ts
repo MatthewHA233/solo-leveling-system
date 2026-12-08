@@ -559,6 +559,7 @@ export interface SyncImportResult {
   chat_messages?: number
   settings?: number
   chat_images?: number
+  chat_audio?: number
   skipped: number
 }
 

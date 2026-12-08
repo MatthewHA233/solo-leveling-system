@@ -56,6 +56,11 @@ input[type="time"]::-webkit-calendar-picker-indicator {
 }
 
 /* Tooltip 淡入（提升到全局，避免每个 Tooltip 实例重复注入 <style>） */
+/* 悬浮说明（Tooltip.tsx）：位置由它自己量好再摆，这里只淡入 */
+@keyframes tooltip-in {
+  from { opacity: 0; transform: scale(0.96); }
+  to   { opacity: 1; transform: none; }
+}
 @keyframes tooltip-fade {
   from { opacity: 0; transform: translate(-50%, var(--tt-from)) scale(0.94); }
   to   { opacity: 1; transform: translate(-50%, var(--tt-to))   scale(1);    }

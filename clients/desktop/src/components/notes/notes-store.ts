@@ -43,11 +43,41 @@ export function dropDraggedBlocksOnPage(targetPageId: string): void {
 }
 
 /** 「打开某页」：笔记视图收到后切过去（编辑器里的链接块 / @页面 / 搜索结果都走这个）。
- *  带 blockId 就再跳到那一块（从引用、想法卡片点回原处用） */
+ *  带 blockId 就再跳到那一块（从引用、想法卡片点回原处用）；side = 一定放到右边那一栏（「右侧打开」） */
 export const NOTES_OPEN_EVENT = 'solevup:notes-open'
 
-export function openNotePage(id: string, blockId?: string): void {
-  window.dispatchEvent(new CustomEvent(NOTES_OPEN_EVENT, { detail: { id, blockId } }))
+export function openNotePage(id: string, blockId?: string, opts: { side?: boolean } = {}): void {
+  window.dispatchEvent(new CustomEvent(NOTES_OPEN_EVENT, { detail: { id, blockId, side: opts.side === true } }))
+}
+
+// ── 不开编辑器就改一页的正文（树状图上问问题、写句子，「提到」里引到某一句）──
+//   这种改法是：读出整页正文 → 动一块 → 整页存回去。同一页如果正开着编辑器，两边就会打架：
+//   编辑器手里是旧正文，它一存就把刚写的东西盖掉。所以定两条规矩：
+//   · 动手之前先让开着的那一页把攒着的改动存掉（flushOpenPage）
+//   · 存回去以后告诉开着的那一页：正文被外面换过了，丢掉手里的、重读一遍（announcePageReplaced）
+const pageFlushers = new Map<string, Set<() => Promise<void>>>()
+
+/** 一页开着编辑器时登记它的「把改动存掉」；返回取消登记 */
+export function registerPageFlusher(pageId: string, flush: () => Promise<void>): () => void {
+  const set = pageFlushers.get(pageId) ?? new Set()
+  set.add(flush)
+  pageFlushers.set(pageId, set)
+  return () => {
+    set.delete(flush)
+    if (set.size === 0) pageFlushers.delete(pageId)
+  }
+}
+
+/** 这一页如果正开着，先让它把攒着的改动存掉 */
+export async function flushOpenPage(pageId: string): Promise<void> {
+  await Promise.all([...(pageFlushers.get(pageId) ?? [])].map((f) => f().catch(() => undefined)))
+}
+
+export const NOTES_PAGE_REPLACED_EVENT = 'solevup:notes-page-replaced'
+
+/** 这一页的正文被外面整页换过了：开着它的编辑器丢掉手里的，重读一遍 */
+export function announcePageReplaced(pageId: string): void {
+  window.dispatchEvent(new CustomEvent(NOTES_PAGE_REPLACED_EVENT, { detail: pageId }))
 }
 
 /** 笔记外面的代码（比如 Fairy）新建了页面：页面树收到后重拉 */
@@ -100,4 +130,25 @@ export const NOTES_ANCHOR_UNUSED_EVENT = 'solevup:notes-anchor-unused'
 /** quiet = 这是「改挂到别的锚点」带出来的：默认建出来、里面什么都没有的老锚点直接收掉，不用问 */
 export function announceAnchorUnused(anchorId: string, pageId: string, quiet = false): void {
   window.dispatchEvent(new CustomEvent(NOTES_ANCHOR_UNUSED_EVENT, { detail: { anchorId, pageId, quiet } }))
+}
+
+// ── 取消关联之前的确认 ──
+//   笔记里各处的「×」（取消一处引用、去掉一个「产生」的词、去掉一个别的说法……）都先弹全屏的确认框再动手。
+//   弹窗只有一个，挂在 NotesView（用的是全站那个 ConfirmDialog）；各处通过 confirmUnlink 来问。
+export interface UnlinkAsk {
+  readonly title: string
+  readonly question: string
+  readonly confirmLabel?: string
+}
+let unlinkAsker: ((ask: UnlinkAsk) => Promise<boolean>) | null = null
+
+/** NotesView 把它的确认框登记进来；返回取消登记 */
+export function registerUnlinkAsker(asker: (ask: UnlinkAsk) => Promise<boolean>): () => void {
+  unlinkAsker = asker
+  return () => { if (unlinkAsker === asker) unlinkAsker = null }
+}
+
+/** 问一句「确定取消关联吗」。弹窗没挂上（不该发生）就当没同意，宁可不做也不误删 */
+export function confirmUnlink(ask: UnlinkAsk): Promise<boolean> {
+  return unlinkAsker ? unlinkAsker(ask) : Promise.resolve(false)
 }

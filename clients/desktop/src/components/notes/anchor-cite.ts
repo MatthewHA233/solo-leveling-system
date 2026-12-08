@@ -5,7 +5,7 @@
 
 import { fetchNotePage, updateNotePage } from '../../lib/notes-api'
 import { blocksToText } from './note-model'
-import { announceIndexChanged } from './notes-store'
+import { announceIndexChanged, announcePageReplaced, flushOpenPage } from './notes-store'
 
 interface Block {
   id?: string
@@ -97,6 +97,8 @@ function mapBlock(blocks: readonly Block[], id: string, change: (b: Block) => Bl
  */
 export async function citeMention(pageId: string, blockId: string, word: string, anchorId: string, sentenceId: string): Promise<void> {
   if (!word.trim()) throw new Error('不知道该标哪个词')
+  // 原文那一页要是正开着，先让它把没存的改动存掉
+  await flushOpenPage(pageId)
   const page = await fetchNotePage(pageId)
   let marked = false
   const value = sentenceId ? `${anchorId} ${sentenceId}` : anchorId
@@ -109,5 +111,51 @@ export async function citeMention(pageId: string, blockId: string, word: string,
   if (!next.hit) throw new Error('原文里的这一块已经不在了')
   if (!marked) throw new Error('这一块里没有还能标的「' + word + '」（可能已经标过了，或者它在表格里）')
   await updateNotePage(pageId, { content: next.blocks, contentText: blocksToText(next.blocks) })
+  announcePageReplaced(pageId)
+  announceIndexChanged()
+}
+
+/**
+ * 取消原文某一块里的引用。
+ *   unpin  ：不再点到那一句，但这个词还是标成这个锚点（它会落到锚点页底下「还没点到哪一句的引用」里）
+ *   remove ：连锚点的标记一起去掉（这一处回到「提到」里）
+ * sentenceId 给了就只动点到这一句的；空串 = 这一块里这个锚点的标记都算。
+ */
+export async function unciteMention(
+  pageId: string, blockId: string, anchorId: string, sentenceId: string, mode: 'unpin' | 'remove',
+): Promise<void> {
+  await flushOpenPage(pageId)
+  const page = await fetchNotePage(pageId)
+  let touched = 0
+  const hits = (value: unknown): boolean => {
+    if (typeof value !== 'string') return false
+    const [a, s = ''] = value.split(' ')
+    return a === anchorId && (sentenceId === '' || s === sentenceId)
+  }
+  const next = mapBlock(page.content as Block[], blockId, (b) => {
+    if (!Array.isArray(b.content)) return b
+    const content = b.content.map((item) => {
+      const run = item as { type?: string; styles?: Record<string, unknown>; props?: Record<string, unknown> }
+      // 现在的做法：文字样式 anchorHl
+      if (run.type === 'text' && run.styles && hits(run.styles[ANCHOR_STYLE])) {
+        touched += 1
+        const { [ANCHOR_STYLE]: _gone, ...rest } = run.styles
+        return { ...run, styles: mode === 'unpin' ? { ...rest, [ANCHOR_STYLE]: anchorId } : rest }
+      }
+      // 老的行内引用（anchorRef）：只能取消点到哪一句，整个去掉要到原文里删
+      if (run.type === 'anchorRef' && run.props?.anchorId === anchorId
+        && (sentenceId === '' || run.props?.sentenceId === sentenceId)) {
+        if (mode === 'remove') throw new Error('这是一处老式的行内引用，请到原文里把它删掉')
+        touched += 1
+        return { ...run, props: { ...run.props, sentenceId: '' } }
+      }
+      return item
+    })
+    return { ...b, content }
+  })
+  if (!next.hit) throw new Error('原文里的这一块已经不在了')
+  if (touched === 0) throw new Error('这一块里没找到这处引用（可能已经取消过了）')
+  await updateNotePage(pageId, { content: next.blocks, contentText: blocksToText(next.blocks) })
+  announcePageReplaced(pageId)
   announceIndexChanged()
 }

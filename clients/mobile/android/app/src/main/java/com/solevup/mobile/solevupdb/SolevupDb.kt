@@ -35,6 +35,12 @@ class SolevupDb(context: Context) :
   /** 聊天图片文件（规则见 src/lib/agent/chat-images.ts） */
   val chatImageDir: File get() = File(appContext.filesDir, "chat-images")
 
+  /**
+   * 聊天录音文件的根目录（VoiceModule.audioRoot 是同一个位置）。消息行的 audio_path 是相对它的
+   * "<会话 id>/<文件名>.wav"，和桌面端一样；文件在设备之间怎么同步见 desktop chat_audio.rs
+   */
+  val chatAudioDir: File get() = File(appContext.filesDir, "audio")
+
   override fun onConfigure(db: SQLiteDatabase) {
     super.onConfigure(db)
     // Android SQLite 默认外键不强制，但 schema 用了 ON DELETE CASCADE。
@@ -1334,6 +1340,7 @@ class SolevupDb(context: Context) :
     val modelRegistry: Int = 0,
     val settings: Int = 0,
     val chatImages: Int = 0, // 这一轮拉到的聊天图片文件（不进数据库）
+    val chatAudio: Int = 0, // 这一轮拉到的聊天录音文件（不进数据库）
     val planIslands: Int = 0,
     val planIslandChecks: Int = 0,
     val skipped: Int = 0,
@@ -1341,7 +1348,7 @@ class SolevupDb(context: Context) :
     val hasChanges: Boolean
       get() = activityCategories + activityTags + activityBlocks + planNodes + plannedBlocks +
         modelApiKeys + modelCallLog + modelFreeQuota + featureBindings +
-        chatSessions + chatMessages + modelRegistry + settings + chatImages +
+        chatSessions + chatMessages + modelRegistry + settings + chatImages + chatAudio +
         planIslands + planIslandChecks > 0
   }
 
@@ -2424,7 +2431,8 @@ class SolevupDb(context: Context) :
 
   /**
    * 会话元数据按 meta_updated_at LWW，时间相同比标题和摘要，两端才会选同一个；
-   * 删除优先且不可撤销；updated_at 取较大值；消息按 id 并集，同 id 只接受变长的版本（见 chatMessageGrows）。
+   * 删除优先且不可撤销；updated_at 取较大值；消息按 id 并集，同 id 只接受变长的版本（见 chatMessageGrows），
+   * 没变长但对面补上了录音路径、本地还没有的，只补录音路径和时长。
    * desktop db.rs chat_sync_import 是同一套规则，改这里要一起改。
    */
   fun importChatPage(
@@ -2499,9 +2507,13 @@ class SolevupDb(context: Context) :
       var mMessages = 0
       for (row in messages) {
         if (row.sessionId !in alive) { skipped++; continue }
-        val local = db.rawQuery("SELECT content, reasoning FROM chat_messages WHERE id = ?", arrayOf(row.id)).use { c ->
+        val local = db.rawQuery("SELECT content, reasoning, audio_path FROM chat_messages WHERE id = ?", arrayOf(row.id)).use { c ->
           if (c.moveToFirst()) {
-            Pair(if (c.isNull(0)) null else c.getString(0), if (c.isNull(1)) null else c.getString(1))
+            Triple(
+              if (c.isNull(0)) null else c.getString(0),
+              if (c.isNull(1)) null else c.getString(1),
+              if (c.isNull(2)) null else c.getString(2),
+            )
           } else {
             null
           }
@@ -2518,7 +2530,19 @@ class SolevupDb(context: Context) :
           mMessages++
           continue
         }
-        if (!chatMessageGrows(row, local.first, local.second)) { skipped++; continue }
+        if (!chatMessageGrows(row, local.first, local.second)) {
+          // 内容没变长，但对面补上了录音路径（朗读的录音落盘比回复晚）：只补路径和时长。
+          // 录音路径只有写这条消息的设备会填、填一次，所以「本地没有才补」两端结果一样。
+          // desktop db.rs chat_sync_import 是同一规则
+          if (row.audioPath.isNullOrEmpty() || !local.third.isNullOrEmpty()) { skipped++; continue }
+          db.execSQL(
+            "UPDATE chat_messages SET audio_path = ?, duration_ms = COALESCE(?, duration_ms) WHERE id = ?",
+            arrayOf(row.audioPath, row.durationMs, row.id),
+          )
+          db.execSQL("INSERT OR REPLACE INTO chat_sync_log (kind, entity_id) VALUES ('m', ?)", arrayOf(row.id))
+          mMessages++
+          continue
+        }
         db.execSQL(
           """UPDATE chat_messages
              SET content = ?, reasoning = ?, tool_calls = COALESCE(?, tool_calls), tool_call_id = COALESCE(?, tool_call_id),
@@ -2727,6 +2751,20 @@ class SolevupDb(context: Context) :
       }
     }
     return ids
+  }
+
+  /** 消息行上挂着的所有录音相对路径，新的在前（拉本机缺的录音文件用，规则见 desktop chat_audio.rs） */
+  fun chatAudioPaths(): List<String> {
+    val paths = ArrayList<String>()
+    readableDatabase.rawQuery(
+      """SELECT audio_path FROM chat_messages
+         WHERE audio_path IS NOT NULL AND audio_path != ''
+         GROUP BY audio_path ORDER BY MAX(timestamp) DESC""".trimIndent(),
+      null,
+    ).use { c ->
+      while (c.moveToNext()) paths.add(c.getString(0))
+    }
+    return paths
   }
 
   /** 会话是否已被删除（墓碑）。界面开着的会话被同步删掉时靠它发现；不存在的 id 算没删。 */

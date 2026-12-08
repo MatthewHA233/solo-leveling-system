@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # ══════════════════════════════════════════════
-# 聊天增量同步的合并规则模拟：多台设备随机操作（含时钟偏差、同步中断、流式半截写入），
+# 聊天增量同步的合并规则模拟：多台设备随机操作（含时钟偏差、同步中断、流式半截写入、事后补录音路径），
 # 全网同步后断言各端一致，且再同步一轮没有任何传输（否则就是来回发送）。
 #
 #   python3 clients/mobile/alignment/chat_sync_sim.py [轮数，默认 300]
@@ -18,7 +18,7 @@ SCHEMA = """
 CREATE TABLE chat_sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '新会话', summary TEXT,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL, meta_updated_at TEXT, deleted_at TEXT);
 CREATE TABLE chat_messages (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
-  role TEXT NOT NULL, content TEXT, timestamp TEXT NOT NULL);
+  role TEXT NOT NULL, content TEXT, timestamp TEXT NOT NULL, audio_path TEXT);
 CREATE TABLE chat_sync_log (seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, entity_id TEXT NOT NULL, origin TEXT, UNIQUE(kind, entity_id));
 CREATE TABLE chat_sync_cursor (peer_device_id TEXT PRIMARY KEY, pull_seq INTEGER NOT NULL DEFAULT 0, push_seq INTEGER NOT NULL DEFAULT 0);
 CREATE TRIGGER chat_sessions_log_insert AFTER INSERT ON chat_sessions BEGIN INSERT OR REPLACE INTO chat_sync_log (kind, entity_id) VALUES ('s', NEW.id); END;
@@ -65,7 +65,7 @@ class Device:
                     session_ids.append(entity)
             else:
                 row = d.execute(
-                    "SELECT id, session_id, role, content, timestamp FROM chat_messages WHERE id=? AND role IN ('user','assistant','tool')",
+                    "SELECT id, session_id, role, content, timestamp, audio_path FROM chat_messages WHERE id=? AND role IN ('user','assistant','tool')",
                     (entity,)).fetchone()
                 if row is None:
                     continue
@@ -116,15 +116,19 @@ class Device:
             merged = d.execute('SELECT title, summary, updated_at, COALESCE(meta_updated_at, created_at), deleted_at FROM chat_sessions WHERE id=?', (sid,)).fetchone()
             if merged != (title, summary, updated, meta, deleted):
                 keep_local.append(sid)
-        for mid, sid, role, content, ts in page['messages']:
+        for mid, sid, role, content, ts, audio in page['messages']:
             if not d.execute('SELECT EXISTS(SELECT 1 FROM chat_sessions WHERE id=? AND deleted_at IS NULL)', (sid,)).fetchone()[0]:
                 continue
-            local = d.execute('SELECT content FROM chat_messages WHERE id=?', (mid,)).fetchone()
+            local = d.execute('SELECT content, audio_path FROM chat_messages WHERE id=?', (mid,)).fetchone()
             if local is None:
-                d.execute('INSERT INTO chat_messages (id, session_id, role, content, timestamp) VALUES (?,?,?,?,?)', (mid, sid, role, content, ts))
+                d.execute('INSERT INTO chat_messages (id, session_id, role, content, timestamp, audio_path) VALUES (?,?,?,?,?,?)', (mid, sid, role, content, ts, audio))
             elif (len(content or ''), content or '') > (len(local[0] or ''), local[0] or ''):
                 # 同 id 消息只接受变长版本（流式半截先同步过去的情况）；手动登记日志，第三台设备才收得到
-                d.execute('UPDATE chat_messages SET content=? WHERE id=?', (content, mid))
+                d.execute('UPDATE chat_messages SET content=?, audio_path=COALESCE(?, audio_path) WHERE id=?', (content, audio, mid))
+                d.execute("INSERT OR REPLACE INTO chat_sync_log (kind, entity_id) VALUES ('m', ?)", (mid,))
+            elif audio and not local[1]:
+                # 内容没变长，但对面补上了录音路径（朗读的录音落盘比回复晚）：只补路径
+                d.execute('UPDATE chat_messages SET audio_path=? WHERE id=?', (audio, mid))
                 d.execute("INSERT OR REPLACE INTO chat_sync_log (kind, entity_id) VALUES ('m', ?)", (mid,))
         d.execute('UPDATE chat_sync_log SET origin=? WHERE seq > ?', (page['device'], before))
         for sid in keep_local:
@@ -134,7 +138,7 @@ class Device:
     def state(self):
         sessions = self.db.execute("""SELECT id, title, summary, updated_at, COALESCE(meta_updated_at, created_at), deleted_at FROM chat_sessions s
             WHERE deleted_at IS NOT NULL OR EXISTS (SELECT 1 FROM chat_messages m WHERE m.session_id=s.id) ORDER BY id""").fetchall()
-        messages = self.db.execute('SELECT id, session_id, content FROM chat_messages ORDER BY id').fetchall()
+        messages = self.db.execute('SELECT id, session_id, content, audio_path FROM chat_messages ORDER BY id').fetchall()
         return sessions, messages
 
     # ── 本机写入，对应两端的 CRUD ──
@@ -162,6 +166,14 @@ class Device:
             self.db.execute('UPDATE chat_messages SET content=? WHERE id=?', (new, mid))
             self.db.execute("INSERT OR REPLACE INTO chat_sync_log (kind, entity_id) VALUES ('m', ?)", (mid,))
         self.db.execute('UPDATE chat_sessions SET updated_at=MAX(updated_at, ?) WHERE id=?', (now, sid))
+
+    def attach_audio(self, mid, path):
+        # 录音落盘比消息晚：只有写这条消息的设备会补、补一次，补上要手动登记日志（两端的 append 都是这样）
+        local = self.db.execute('SELECT audio_path FROM chat_messages WHERE id=?', (mid,)).fetchone()
+        if local is None or local[0]:
+            return
+        self.db.execute('UPDATE chat_messages SET audio_path=? WHERE id=?', (path, mid))
+        self.db.execute("INSERT OR REPLACE INTO chat_sync_log (kind, entity_id) VALUES ('m', ?)", (mid,))
 
 
 class Interrupted(Exception):
@@ -214,6 +226,7 @@ def run(seed, n=3, ops=120):
     devices = [Device(chr(65 + i)) for i in range(n)]
     skews = {d.name: rnd.randint(-SKEW, SKEW) + SKEW + 100 for d in devices}
     streaming = {d.name: [] for d in devices}  # 流式途中的消息：[id, 会话, 内容]
+    written = {d.name: [] for d in devices}    # 这台设备自己写的消息 id（录音路径只有它会补）
     uid = interrupted = chatter = 0
     for _ in range(ops):
         d = rnd.choice(devices)
@@ -225,6 +238,7 @@ def run(seed, n=3, ops=120):
             d.db.execute('INSERT INTO chat_sessions (id, created_at, updated_at, meta_updated_at) VALUES (?,?,?,?)', (f's{uid}', now, now, now))
         elif op < .55:
             d.append(f'm{uid}', rnd.choice(live), rnd.choice(['user', 'assistant', 'tool']), 'x' * rnd.randint(1, 30), now)
+            written[d.name].append(f'm{uid}')
         elif op < .62:
             d.rename(rnd.choice(live), f't{uid}', now)
         elif op < .66:
@@ -236,6 +250,7 @@ def run(seed, n=3, ops=120):
         elif op < .73:
             sid = rnd.choice(live)
             streaming[d.name].append([f'm{uid}', sid, ''])
+            written[d.name].append(f'm{uid}')
             d.append(f'm{uid}', sid, 'assistant', '', now)
         elif op < .78 and streaming[d.name]:
             m = rnd.choice(streaming[d.name])
@@ -243,6 +258,10 @@ def run(seed, n=3, ops=120):
             d.append(m[0], m[1], 'assistant', m[2], now)
         elif op < .78:
             d.db.execute('DELETE FROM chat_sessions WHERE deleted_at IS NULL AND id NOT IN (SELECT session_id FROM chat_messages)')
+        elif op < .84 and written[d.name]:
+            # 朗读的录音落盘了：给自己写过的某条消息补上录音路径（可能已经同步出去了）
+            mid = rnd.choice(written[d.name])
+            d.attach_audio(mid, f'{mid}.wav')
         else:
             a, b = rnd.sample(devices, 2)
             try:

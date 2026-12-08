@@ -196,6 +196,7 @@ class SyncClientModule(private val reactContext: ReactApplicationContext) :
     putInt("modelRegistry", r.modelRegistry)
     putInt("settings", r.settings)
     putInt("chatImages", r.chatImages)
+    putInt("chatAudio", r.chatAudio)
     putInt("skipped", r.skipped)
   }
 

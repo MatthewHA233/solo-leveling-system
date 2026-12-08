@@ -30,6 +30,13 @@ if (!isFairyWindow && !isCameraWindow && !isDebugPrepWindow && navigator.userAge
   document.documentElement.classList.add('frameless')
 }
 
+// 浏览器自带的右键菜单（返回 / 刷新 / 另存为 / 打印）不让它出来；能打字的地方留着，复制粘贴要用
+window.addEventListener('contextmenu', (e) => {
+  const el = e.target as HTMLElement | null
+  if (el?.closest?.('input, textarea, [contenteditable="true"]')) return
+  e.preventDefault()
+})
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     {isFairyWindow

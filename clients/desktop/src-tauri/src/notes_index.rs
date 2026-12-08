@@ -32,6 +32,8 @@ pub const REF_CLOSE: char = '\u{E001}';
 pub const BLOCK_ANCHOR_SENTENCE: &str = "anchorSentence";
 const INLINE_ANCHOR_REF: &str = "anchorRef";
 const INLINE_PAGE_MENTION: &str = "pageMention";
+const INLINE_INTENT: &str = "intent";
+const INTENT_PICK_LATER: &str = "pick";
 const STYLE_THOUGHT: &str = "thought";
 /// 涂上的原文：一条批注可以涂好几片，几条批注涂的字可以交叠。交叠的批注各占一个「层」，
 /// 每层是一个样式名（前端 editor/thought-marks.ts 的 THOUGHT_HL_STYLES，两边要一致）
@@ -242,6 +244,18 @@ fn push_atoms(items: &Value, out: &mut Vec<Atom>) {
                 let props = item.get("props").cloned().unwrap_or(Value::Null);
                 let anchor = str_field(&props, "anchorId").to_string();
                 if anchor.is_empty() {
+                    out.push(Atom::Other);
+                } else {
+                    out.push(Atom::Ref { anchor, sentence: str_field(&props, "sentenceId").to_string() });
+                }
+            }
+            // 指向锚点的意图（前端 anchor-intent.ts）：显示成那个锚点的词，算对它的一处引用；
+            // 挑了一句锚点句（props.sentenceId）就是点到那一句。
+            // anchorId 是 "pick" = 还没选锚点；没有 anchorId 的是批注的图标，和以前一样不算东西
+            INLINE_INTENT => {
+                let props = item.get("props").cloned().unwrap_or(Value::Null);
+                let anchor = str_field(&props, "anchorId").to_string();
+                if anchor.is_empty() || anchor == INTENT_PICK_LATER {
                     out.push(Atom::Other);
                 } else {
                     out.push(Atom::Ref { anchor, sentence: str_field(&props, "sentenceId").to_string() });
@@ -1043,6 +1057,64 @@ pub(crate) fn anchor_backlinks(conn: &Connection, anchor_id: &str) -> Result<Vec
         b.thought_text = resolve_ref_tokens(&b.thought_text, &titles);
         b
     }).collect())
+}
+
+/// 时间锚点域里的一条：提了一个问题、写了一句锚点句、或者把一句改到了新的一版
+#[derive(Debug, Serialize, Clone)]
+pub struct AnchorEvent {
+    /// topic 提了一个问题 / sentence 写了一句（第 1 版）/ version 改到了新的一版
+    pub kind: String,
+    pub anchor_id: String,
+    pub anchor_title: String,
+    pub block_id: String,
+    pub text: String,
+    /// 锚点句的类别；问题没有
+    pub category: String,
+    /// 第几版；问题是 0
+    pub version: i64,
+    pub at: String,
+    /// 那一块现在已经不在正文里了（删掉了，或者这一版早就被后面的版本盖过）
+    pub gone: bool,
+}
+
+/// 所有锚点底下提问题、写句子、改句子的经过，最近的在前。before = 只要这个时刻之前的（翻下一页用）
+pub(crate) fn anchor_timeline(conn: &Connection, before: Option<&str>, limit: i64) -> Result<Vec<AnchorEvent>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT kind, anchor_id, anchor_title, block_id, text, category, version, at, gone FROM (
+               SELECT 'topic' AS kind, b.page_id AS anchor_id, p.title AS anchor_title, b.id AS block_id, b.text AS text,
+                      '' AS category, 0 AS version, b.created_at AS at, 0 AS gone
+               FROM note_blocks b JOIN note_pages p ON p.id = b.page_id AND p.deleted_at IS NULL AND p.kind = 'anchor'
+               WHERE b.type = 'topic' AND b.text != ''
+               UNION ALL
+               SELECT CASE WHEN v.version <= 1 THEN 'sentence' ELSE 'version' END, v.page_id, p.title, v.block_id, v.text,
+                      COALESCE(json_extract(b.props, '$.category'), ''), v.version, v.created_at,
+                      CASE WHEN b.id IS NULL THEN 1 ELSE 0 END
+               FROM note_sentence_versions v
+               JOIN note_pages p ON p.id = v.page_id AND p.deleted_at IS NULL AND p.kind = 'anchor'
+               LEFT JOIN note_blocks b ON b.page_id = v.page_id AND b.id = v.block_id
+               WHERE v.text != ''
+             )
+             WHERE (?1 IS NULL OR at < ?1)
+             ORDER BY at DESC, version DESC LIMIT ?2",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![before, limit.clamp(1, 500)], |row| {
+            Ok(AnchorEvent {
+                kind: row.get(0)?,
+                anchor_id: row.get(1)?,
+                anchor_title: row.get(2)?,
+                block_id: row.get(3)?,
+                text: row.get(4)?,
+                category: row.get(5)?,
+                version: row.get(6)?,
+                at: row.get(7)?,
+                gone: row.get::<_, i64>(8)? != 0,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
 }
 
 /// 某个锚点是由哪一句产生的：一条锚点句可以标「这一句产生了这几个词」（块的 props.yields，逗号隔开的锚点 id）

@@ -254,7 +254,7 @@ class SyncCoordinator(
     val base = remoteIp?.let { "http://$it:${SyncProtocol.DEFAULT_PORT}" } ?: link.lastBase
     db.touchLinkSynced(deviceId, base)
     listener.onSyncStatus(deviceId, false, true, null)
-    // 直推来的消息可能带图：不等下一轮，马上去拉文件，拉到了通知界面把占位换成图
+    // 直推来的消息可能带图、带录音：不等下一轮，马上去拉文件，拉到了通知界面把占位换成图
     if (result.chatMessages > 0) {
       pusher.execute {
         try {
@@ -262,6 +262,13 @@ class SyncCoordinator(
           if (n > 0) listener.onDbChanged("chat-images", SolevupDb.ImportResult(chatImages = n))
         } catch (t: Throwable) {
           Log.i(TAG, "pull chat images ✗ ${link.alias}: ${t.message}")
+        }
+        // 语音消息的录音文件也一样，拉到了通知界面这条语音能放了
+        try {
+          val n = SyncClient.pullChatAudioFrom(db, base, link.authToken, deviceId)
+          if (n > 0) listener.onDbChanged("chat-audio", SolevupDb.ImportResult(chatAudio = n))
+        } catch (t: Throwable) {
+          Log.i(TAG, "pull chat audio ✗ ${link.alias}: ${t.message}")
         }
       }
     }

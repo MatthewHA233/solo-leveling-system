@@ -1,7 +1,7 @@
 // ══════════════════════════════════════════════
 // 笔记左栏：搜索键 + 收藏 + 锚点 + 页面树（最上面置顶想法卡片 / 语境库）+ 回收站 / 新建
 //   锚点和页面在库里是同一棵树，按顶层那一页的种类分到两节里。
-//   锚点会非常多，所以锚点一节不一行一个地列：只放最近添过锚点的 3 个领域、「全部领域」、最近新建的 2 个锚点。
+//   锚点会非常多，所以锚点一节不一行一个地列：只放最近添过锚点的 3 个领域、「树状锚点域」、最近新建的 2 个锚点。
 //   领域就是顶层的锚点（没有「结点」这个种类）。点领域打开的是它的树状图（DomainView.tsx），全貌和整理都在那边。
 //   把锚点行拖到领域行上 = 归进那个领域。
 //   锚点行右边的数字 = 被引用了几处。单独写的想法卡片、语境页不进树，各在自己的入口里。
@@ -9,13 +9,14 @@
 // ══════════════════════════════════════════════
 
 import { useEffect, useRef, useState, type DragEvent } from 'react'
-import { ArrowUpRight, ChevronDown, ChevronRight, CopyPlus, FilePlus2, FileText, FolderPlus, Hash, LayoutGrid, Network, Library, MessageSquareQuote, MoreHorizontal, PenLine, Pin, Plus, Search, Star, StarOff, Trash2 } from 'lucide-react'
+import { ArrowUpRight, ChevronDown, ChevronRight, CopyPlus, FilePlus2, FileText, FolderPlus, Hash, History, LayoutGrid, Network, Library, MessageSquareQuote, MoreHorizontal, PenLine, Pin, Plus, Search, Star, StarOff, Trash2 } from 'lucide-react'
 import type { NotePageKind, NotePageMeta } from '../../lib/notes-api'
 import Tooltip from '../Tooltip'
 import { pageTitle, resolveDrop, zoneFromOffset, type DropZone } from './note-model'
 import { dropDraggedBlocksOnPage } from './notes-store'
 import MoveToPicker from './MoveToPicker'
 import { domainsByRecency, mapViewId, recentAnchors, type AnchorRefs } from './anchor-domains'
+import { TIMELINE_VIEW } from './AnchorTimelineView'
 import { DOMAINS_VIEW } from './DomainView'
 import PopMenu from './PopMenu'
 import type { NoteTree } from './use-note-tree'
@@ -296,8 +297,19 @@ export default function NoteSidebar(props: NoteSidebarProps) {
             <div className="nt-row-body">
               <span className="nt-caret-slot" />
               <span className="nt-row-icon"><LayoutGrid size={13} /></span>
-              <span className="nt-row-title">全部领域</span>
+              <span className="nt-row-title">树状锚点域</span>
               {allDomains.length > 0 && <span className="nt-count">{allDomains.length}</span>}
+            </div>
+          </div>
+        )}
+        {/* 同一批东西的另一种看法：按时间倒着看提了哪些问题、写了哪些句子、哪句改了 */}
+        {(allDomains.length > 0 || newestAnchors.length > 0) && (
+          <div className="nt-row" data-selected={selectedId === TIMELINE_VIEW ? '1' : undefined}
+            onClick={() => props.onSelect(TIMELINE_VIEW)}>
+            <div className="nt-row-body">
+              <span className="nt-caret-slot" />
+              <span className="nt-row-icon"><History size={13} /></span>
+              <span className="nt-row-title">锚点回溯</span>
             </div>
           </div>
         )}

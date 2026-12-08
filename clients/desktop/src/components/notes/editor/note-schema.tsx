@@ -21,7 +21,8 @@ import { asSentenceCategory, CALLOUT_TONES, SENTENCE_CATEGORIES } from '../note-
 import { AnchorRefChip, AnchorSentenceView, TranscriptLineView } from './anchor-blocks'
 import { columnBlockSpec, columnListBlockSpec } from './columns'
 import { anchorHlStyleSpec } from './anchor-highlight'
-import { IntentChip } from './intent-chip'
+import { intentLineStyleSpec } from './anchor-intent'
+import { AnchorIntentChip, IntentChip } from './intent-chip'
 import { TOPIC_BLOCK, TopicView } from './topic-block'
 import { CalloutView, MentionChip, PageLinkView } from './note-blocks'
 import { sentenceHlStyleSpec, THOUGHT_HL_STYLES, thoughtHlStyleSpecs, thoughtStyleSpec } from './thought-marks'
@@ -198,13 +199,26 @@ const anchorRef = createReactInlineContentSpec(
 const intent = createReactInlineContentSpec(
   {
     type: 'intent',
-    propSchema: { id: { default: '' } },
+    // anchorId 有值 = 指向一个锚点的意图（显示成紫色的锚点词，见 anchor-intent.ts）；
+    // 'pick' = 刚插进来还没选锚点；空 = 批注的那一种（一个小图标，后面跟着你的话）
+    // ink = 指向锚点的意图画线用的笔法（空 = 按 id 挑一种，见 intent-ink.tsx）
+    // sentenceId = 指向锚点的意图挑的那一句锚点句（空 = 只指到锚点）
+    propSchema: { id: { default: '' }, anchorId: { default: '' }, ink: { default: '' }, sentenceId: { default: '' } },
     content: 'none',
   },
   {
-    render: ({ inlineContent, editor }) => (
-      <IntentChip id={inlineContent.props.id} editable={editor.isEditable} view={() => editor.prosemirrorView} />
-    ),
+    render: ({ inlineContent, editor }) => (inlineContent.props.anchorId
+      ? (
+        <AnchorIntentChip
+          id={inlineContent.props.id}
+          anchorId={inlineContent.props.anchorId === 'pick' ? '' : inlineContent.props.anchorId}
+          ink={inlineContent.props.ink}
+          sentenceId={inlineContent.props.sentenceId}
+          editable={editor.isEditable}
+          view={() => editor.prosemirrorView}
+        />
+      )
+      : <IntentChip id={inlineContent.props.id} editable={editor.isEditable} view={() => editor.prosemirrorView} />),
   },
 )
 
@@ -235,6 +249,8 @@ export const noteSchema = BlockNoteSchema.create({
     anchorHl: anchorHlStyleSpec,
     // 原文里被设成锚点句的那一片
     sentenceHl: sentenceHlStyleSpec,
+    // 指向锚点的意图画的波浪线（值 = 那个 intent 的 id），见 anchor-intent.ts
+    intentLine: intentLineStyleSpec,
     // 涂色的几层（thoughtHl、thoughtHl2…），见 thought-marks.ts
     ...Object.fromEntries(THOUGHT_HL_STYLES.map((name, i) => [name, thoughtHlStyleSpecs[i]])),
   },

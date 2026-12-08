@@ -3,6 +3,7 @@
 // 锚定到顶部栏 DATE 触发器下方，外部点击关闭
 // ══════════════════════════════════════════════
 
+import { useDayMarks } from '../lib/selected-day'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { theme, tiSurface, ti } from '../theme'
@@ -171,6 +172,7 @@ async function getBiliCountsForMonth(y: number, m: number): Promise<Map<string, 
 }
 
 export default function DatePickerPopover({ anchorRef, value, onChange, onClose, mode = 'tags' }: Props) {
+  const dayMarks = useDayMarks()
   const [viewMonth, setViewMonth] = useState(() => ({ y: value.getFullYear(), m: value.getMonth() }))
   const popRef = useRef<HTMLDivElement | null>(null)
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
@@ -433,6 +435,28 @@ export default function DatePickerPopover({ anchorRef, value, onChange, onClose,
                 <button className={cls} onClick={() => { onChange(new Date(d)); onClose() }}>
                   <span style={{ position: 'relative', zIndex: 1, lineHeight: 1 }}>{d.getDate()}</span>
                   <BiliCountBadge watched={watched} downloaded={downloaded} transcribed={transcribed} active={isSel || isToday} />
+                </button>
+                </Tooltip>
+              )
+            }
+
+            // 正看着笔记的「锚点回溯」：每一格写那一天问了几个、写了几句，不画昼夜表的圈
+            if (dayMarks) {
+              const mk = dayMarks.get(k)
+              const tip = mk
+                ? [mk.asked > 0 ? `问了 ${mk.asked} 个` : '', mk.wrote > 0 ? `写了 ${mk.wrote} 句` : '', mk.revised > 0 ? `改了 ${mk.revised} 次` : ''].filter(Boolean).join(' · ')
+                : ''
+              return (
+                <Tooltip key={d.toISOString()} content={tip} disabled={!tip}>
+                <button className={cls} onClick={() => { onChange(new Date(d)); onClose() }}
+                  style={mk ? { flexDirection: 'column', gap: 2 } : undefined}>
+                  <span style={{ position: 'relative', zIndex: 1, lineHeight: 1 }}>{d.getDate()}</span>
+                  {mk && (
+                    <span style={{ position: 'relative', zIndex: 1, display: 'flex', gap: 3, fontSize: 8.5, lineHeight: 1, fontWeight: 600, letterSpacing: 0, whiteSpace: 'nowrap', fontFamily: theme.fontBody }}>
+                      {mk.asked > 0 && <span style={{ color: theme.textSecondary }}>问{mk.asked}</span>}
+                      {mk.wrote + mk.revised > 0 && <span style={{ color: '#86d6a0' }}>句{mk.wrote + mk.revised}</span>}
+                    </span>
+                  )}
                 </button>
                 </Tooltip>
               )

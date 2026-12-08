@@ -26,7 +26,7 @@ import java.util.concurrent.ConcurrentHashMap
  *   没有游标时整份传一次，之后每 FULL_ROUND_EVERY_MS 在后台整份对一次。
  *   本机一有写入，pushChanges 把 push 游标之后的变化直接推给对端的 import。
  *   聊天一有写入，pushChat 把聊天推游标之后的页直接推给对端的 /api/sync/chat；
- *   对端直推来带图的消息，pullChatImagesFrom 马上回头拉图片文件。
+ *   对端直推来带图的消息，pullChatImagesFrom 马上回头拉图片文件；带录音的，pullChatAudioFrom 拉录音文件。
  *
  * 不依赖 OkHttp，纯 java.net.HttpURLConnection 加 UTF-8 编解码。对端都在局域网，不走系统代理（对齐 desktop no_proxy）。
  * 任意 step 失败抛 SyncException，调用方负责打日志或记录到 linked_devices。
@@ -41,6 +41,9 @@ object SyncClient {
   private const val CHAT_IMAGE_MAX_BYTES = 16 * 1024 * 1024
   private const val CHAT_IMAGE_BATCH = 32
   private const val CHAT_IMAGE_RETRY_MS = 600_000L // 对端也没有的图片（可能是第三台设备发的），隔这么久再问
+  private const val CHAT_AUDIO_MAX_BYTES = 64L * 1024 * 1024 // desktop chat_audio.rs CHAT_AUDIO_MAX_BYTES
+  private const val CHAT_AUDIO_BATCH = 32
+  private const val CHAT_AUDIO_RETRY_MS = 600_000L // 对端也没有的录音（第三台设备录的、对端是旧版本、文件被清掉了），隔这么久再问
   private const val PAIRING_REJECTED = "对方不认这次配对了，可能已经解除。请解除链接后重新配对"
   // 增量的一轮往回多带这么久：盖住 UTC 存的那几张表和本地时间游标之间的时区差（最大 ±14 小时）
   private const val ROUND_OVERLAP_S = 26L * 3600L
@@ -67,6 +70,9 @@ object SyncClient {
   class SyncException(msg: String, cause: Throwable? = null) : Exception(msg, cause)
 
   private val chatImageMisses = ConcurrentHashMap<String, Long>()
+  private val chatAudioMisses = ConcurrentHashMap<String, Long>()
+  // 正在拉的录音路径：整轮同步和直推后的拉取在两个线程上，同一个文件不要两边同时写
+  private val chatAudioInFlight: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
   data class PairedPeer(val token: String, val deviceId: String, val alias: String)
 
@@ -170,8 +176,14 @@ object SyncClient {
 
     // 6) 消息同步过来了，图片文件也要有。失败不影响这一轮，下一轮再试
     val chatImages = pullChatImages(db, base, peerDeviceId, token)
+
+    // 7) 语音消息的录音文件也一样
+    val chatAudio = pullChatAudio(db, base, peerDeviceId, token)
     return SyncRoundResult(
-      pulled.copy(chatSessions = chatPulled.chatSessions, chatMessages = chatPulled.chatMessages, chatImages = chatImages),
+      pulled.copy(
+        chatSessions = chatPulled.chatSessions, chatMessages = chatPulled.chatMessages,
+        chatImages = chatImages, chatAudio = chatAudio,
+      ),
       pushed.copy(chatSessions = chatPushed.chatSessions, chatMessages = chatPushed.chatMessages),
       peerDeviceId,
       peerAlias,
@@ -273,6 +285,101 @@ object SyncClient {
     if (!part.renameTo(File(dir, "$id.jpg"))) {
       part.delete()
       throw SyncException("保存图片失败")
+    }
+  }
+
+  /** 对端刚把聊天消息直推过来：消息上挂着的录音文件马上去它那里拉。返回拉到几个 */
+  fun pullChatAudioFrom(db: SolevupDb, peerBase: String, token: String, deviceId: String): Int =
+    pullChatAudio(db, SyncProtocol.normalizeBase(peerBase), deviceId, token)
+
+  /** 消息行上挂着、本机没有文件的录音，从这台对端拉（规则见 desktop chat_audio.rs，两端一致，改要一起改） */
+  private fun pullChatAudio(db: SolevupDb, base: String, peerDeviceId: String, token: String): Int {
+    val root = db.chatAudioDir
+    var pulled = 0
+    var tried = 0
+    try {
+      for (path in db.chatAudioPaths()) {
+        if (tried >= CHAT_AUDIO_BATCH) break
+        // 形状不对的不问也不写；已经在本机的跳过
+        if (!SyncProtocol.isChatAudioPath(path)) continue
+        val target = File(root, path)
+        if (target.exists()) continue
+        val missKey = "$peerDeviceId:$path"
+        val missedAt = chatAudioMisses[missKey]
+        if (missedAt != null && System.currentTimeMillis() - missedAt < CHAT_AUDIO_RETRY_MS) continue
+        if (!chatAudioInFlight.add(path)) continue
+        try {
+          tried++
+          val url = "$base/api/sync/chat-audio?path=${URLEncoder.encode(path, "UTF-8")}"
+          if (fetchChatAudio(url, token, target)) {
+            pulled++
+          } else {
+            chatAudioMisses[missKey] = System.currentTimeMillis()
+          }
+        } finally {
+          chatAudioInFlight.remove(path)
+        }
+      }
+    } catch (t: Throwable) {
+      Log.i(TAG, "拉录音中断 ($base): ${t.message}")
+    }
+    return pulled
+  }
+
+  /**
+   * false = 对端没有这个文件（旧版对端没有这个接口，也算没有：桌面端回 404，手机端回 200 + JSON）。
+   * 录音可能有几十 MB，边收边写临时文件，收完再改名：不占内存，中途断了也不会留下半个文件
+   */
+  private fun fetchChatAudio(url: String, token: String, target: File): Boolean {
+    val conn = (URL(url).openConnection(Proxy.NO_PROXY) as HttpURLConnection).apply {
+      requestMethod = "GET"
+      connectTimeout = CONNECT_TIMEOUT_MS
+      readTimeout = READ_TIMEOUT_MS
+      setRequestProperty("Authorization", "Bearer $token")
+      useCaches = false
+    }
+    val part = File(target.parentFile, "${target.name}.part")
+    try {
+      conn.connect()
+      val code = conn.responseCode
+      if (code == HttpURLConnection.HTTP_UNAUTHORIZED) throw SyncException(PAIRING_REJECTED)
+      if (code !in 200..299) return false
+      target.parentFile?.mkdirs()
+      val head = ByteArray(12)
+      var headLen = 0
+      var total = 0L
+      var tooBig = false
+      conn.inputStream.use { input ->
+        part.outputStream().use { out ->
+          val buf = ByteArray(64 * 1024)
+          while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            if (headLen < head.size) {
+              val take = minOf(head.size - headLen, n)
+              System.arraycopy(buf, 0, head, headLen, take)
+              headLen += take
+            }
+            total += n
+            if (total > CHAT_AUDIO_MAX_BYTES) {
+              tooBig = true
+              break
+            }
+            out.write(buf, 0, n)
+          }
+        }
+      }
+      if (tooBig || !SyncProtocol.isWavHeader(head, headLen)) {
+        part.delete()
+        return false
+      }
+      if (!part.renameTo(target)) throw SyncException("保存录音失败")
+      return true
+    } catch (t: Throwable) {
+      part.delete()
+      throw t
+    } finally {
+      conn.disconnect()
     }
   }
 

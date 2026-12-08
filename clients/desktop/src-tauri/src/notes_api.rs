@@ -3,7 +3,8 @@
 //   GET    /api/notes/pages                 页面树（不带正文）
 //   POST   /api/notes/pages                 新建页面（kind: page / anchor / thought）
 //   GET    /api/notes/pages/{id}            单页（含正文）
-//   PATCH  /api/notes/pages/{id}            改标题 / 图标 / 封面 / 正文 / 收藏 / 全宽 / 关联的语境
+//   PATCH  /api/notes/pages/{id}            改标题 / 图标 / 封面 / 正文 / 收藏 / 全宽 / 关联的语境；返回 { vault }：
+//                                           这一页是本地笔记的文件页、且这次带了正文时，是写回 md 文件的结果，否则是 null
 //   DELETE /api/notes/pages/{id}            移进回收站
 //   POST   /api/notes/pages/{id}/move       换父页面 / 换位置
 //   POST   /api/notes/pages/{id}/restore    从回收站恢复
@@ -17,6 +18,7 @@
 //   GET    /api/notes/anchor-stats          每个锚点被引用了几处、里面有几条锚点句
 //   GET    /api/notes/anchors/{id}/sentences  这个锚点里的锚点句
 //   GET    /api/notes/anchors/{id}/backlinks  谁引用了这个锚点
+//   GET    /api/notes/anchor-timeline?before=&limit=  时间锚点域：提问题、写锚点句、改锚点句的经过，最近的在前
 //   GET    /api/notes/anchors/{id}/origins    这个锚点是由哪几句锚点句产生的（句子上标了「产生了这个词」）
 //   POST   /api/notes/anchors/{id}/mentions/mute  屏蔽一处提到 { page_id, block_id? }（不给 block_id = 这一整页）
 //   DELETE /api/notes/anchors/{id}/mentions/mute  这个锚点屏蔽过的全部恢复
@@ -32,6 +34,11 @@
 //   ── 语境 ──
 //   GET    /api/notes/contexts              已经生成的语境页
 //   POST   /api/notes/contexts/ensure       打开某个语境：有就用，没有就建
+//   ── 本地笔记（一个文件夹里的 md 文件，每个文件一页；扫描只读硬盘，保存页面正文时写回文件）──
+//   GET    /api/notes/vault                 现在设的文件夹 { root }
+//   PUT    /api/notes/vault                 设文件夹 { root }（绝对路径；空串 = 取消）
+//   POST   /api/notes/vault/scan            扫一遍，返回报告
+//   GET    /api/notes/vault/files           已经扫到的文件（带修改时间）
 //
 //   这些端点只用到数据库，所以路由按「能拿出 Arc<Database> 的状态」写：正式跑挂在 ApiState 上，
 //   开发时可以单独起一个只有笔记端点的小服务（serve_notes_only，拿临时数据目录跑，不碰真实的库）。
@@ -57,6 +64,8 @@ use crate::notes::{
 use crate::notes_index::{
     AnchorContextLink, AnchorSentence, AnchorStat, Backlink, ContextPage, SentenceHit, SentenceVersion, ThoughtCard, ThoughtDay,
 };
+
+use crate::notes_vault::{VaultFile, VaultInfo, VaultScanReport, VaultWriteOutcome};
 
 type Db = Arc<Database>;
 
@@ -97,12 +106,16 @@ where
         .route("/api/notes/anchors/{id}/mentions", get(anchor_mentions))
         .route("/api/notes/anchors/{id}/mentions/mute", post(mention_mute).delete(mention_unmute))
         .route("/api/notes/anchors/{id}/origins", get(anchor_origins))
+        .route("/api/notes/anchor-timeline", get(anchor_timeline))
         .route("/api/notes/sentences", get(find_sentences))
         .route("/api/notes/sentences/{page_id}/{block_id}/versions", get(sentence_versions))
         .route("/api/notes/thoughts", get(list_thoughts).post(create_thought))
         .route("/api/notes/thoughts/heatmap", get(thought_heatmap))
         .route("/api/notes/contexts", get(list_contexts))
         .route("/api/notes/contexts/ensure", post(ensure_context))
+        .route("/api/notes/vault", get(vault_get).put(vault_set))
+        .route("/api/notes/vault/scan", post(vault_scan))
+        .route("/api/notes/vault/files", get(vault_files))
 }
 
 fn reply<T: serde::Serialize>(r: Result<T, String>) -> Json<ApiResponse<T>> {
@@ -124,12 +137,24 @@ async fn get_page(State(db): State<Db>, Path(id): Path<String>) -> Json<ApiRespo
     reply(db.notes_get_page(&id).await.and_then(|p| p.ok_or_else(|| "页面不存在".to_string())))
 }
 
+/// PATCH 页面的返回。vault = 这次保存写回 md 文件的结果；不是本地笔记的文件页、或者这次没带正文，就是 null
+#[derive(serde::Serialize)]
+struct UpdatePageReply {
+    vault: Option<VaultWriteOutcome>,
+}
+
 async fn update_page(
     State(db): State<Db>,
     Path(id): Path<String>,
     Json(body): Json<UpdateNotePageRequest>,
-) -> Json<ApiResponse<()>> {
-    reply(db.notes_update_page(&id, body).await)
+) -> Json<ApiResponse<UpdatePageReply>> {
+    let has_content = body.content.is_some();
+    if let Err(e) = db.notes_update_page(&id, body).await {
+        return Json(ApiResponse::error(&e));
+    }
+    // 库里存好了才写文件；写文件出错不算保存失败，错误带在 vault.reason 里
+    let vault = if has_content { db.notes_vault_write_back(&id).await } else { None };
+    Json(ApiResponse::ok(UpdatePageReply { vault }))
 }
 
 async fn trash_page(State(db): State<Db>, Path(id): Path<String>) -> Json<ApiResponse<()>> {
@@ -263,6 +288,17 @@ async fn mention_unmute(State(db): State<Db>, Path(id): Path<String>) -> Json<Ap
     reply(db.notes_clear_mention_mutes(&id).await)
 }
 
+#[derive(Deserialize)]
+struct TimelineQuery {
+    before: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn anchor_timeline(State(db): State<Db>, Query(q): Query<TimelineQuery>) -> Json<ApiResponse<Vec<crate::notes_index::AnchorEvent>>> {
+    let before = q.before.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    reply(db.notes_anchor_timeline(before, q.limit.unwrap_or(120)).await)
+}
+
 async fn anchor_origins(State(db): State<Db>, Path(id): Path<String>) -> Json<ApiResponse<Vec<crate::notes_index::Origin>>> {
     reply(db.notes_anchor_origins(&id).await)
 }
@@ -318,6 +354,31 @@ async fn list_contexts(State(db): State<Db>) -> Json<ApiResponse<Vec<ContextPage
 
 async fn ensure_context(State(db): State<Db>, Json(body): Json<EnsureContextRequest>) -> Json<ApiResponse<NotePageMeta>> {
     reply(db.notes_ensure_context(body).await)
+}
+
+// ── 本地笔记（数据层见 notes_vault.rs；这几个端点只读硬盘，写回文件在上面的 update_page 里）──
+
+async fn vault_get(State(db): State<Db>) -> Json<ApiResponse<VaultInfo>> {
+    reply(db.notes_vault_get().await)
+}
+
+#[derive(Deserialize)]
+struct VaultRootBody {
+    /// 文件夹的绝对路径；空串 = 取消
+    #[serde(default)]
+    root: String,
+}
+
+async fn vault_set(State(db): State<Db>, Json(body): Json<VaultRootBody>) -> Json<ApiResponse<VaultInfo>> {
+    reply(db.notes_vault_set(&body.root).await)
+}
+
+async fn vault_scan(State(db): State<Db>) -> Json<ApiResponse<VaultScanReport>> {
+    reply(db.notes_vault_scan().await)
+}
+
+async fn vault_files(State(db): State<Db>) -> Json<ApiResponse<Vec<VaultFile>>> {
+    reply(db.notes_vault_files().await)
 }
 
 // ── 开发用：只有笔记端点的独立小服务 ──
