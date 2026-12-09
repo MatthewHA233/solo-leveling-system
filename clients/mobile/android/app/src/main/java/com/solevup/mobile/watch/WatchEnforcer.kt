@@ -16,6 +16,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.telecom.TelecomManager
 import android.util.Log
+import android.view.accessibility.AccessibilityWindowInfo
 import android.view.inputmethod.InputMethodManager
 import com.solevup.mobile.perception.SolevupAccessibilityService
 import org.json.JSONArray
@@ -31,11 +32,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 // 手机执行监督规则 · 执行（桌面端 watch_schedule.rs + protocol_watch.rs + watch_usage.rs 采样那一段的手机版）
 //   · 规则从电脑拉（WatchFetcher）：无障碍服务在的时候每 5 分钟一次，协议志里改了规则马上一次；连不上照最后一份。
 //   · 每 20 秒按这一份算一次计划（WatchPlan），前台一换（无障碍窗口事件）就对照计划判断，每 2 秒亮屏时记一次用量。
-//   · 普通强度：名单里的应用到前台 → 回桌面 + 拉起拦截页（BlockActivity）。锁屏强度 + 白名单：名单外的应用都拦
-//     （桌面、系统界面、输入法、电话、设置不拦，拦截页上列着白名单里的应用可以直接打开）。
+//   · 普通强度：名单里的应用到前台 → 回桌面 + 拉起拦截页（BlockActivity）。
+//   · 锁屏强度 + 白名单：盖上一层关不掉的锁屏（WatchCover），桌面也盖住，只能用 Solevup、拨号和白名单里的应用；
+//     名单外的到前台 → 回桌面、锁屏盖上来并写一句刚才拦了谁。电话、权限弹窗、输入法、系统设置（最后的出口）让开。
+//     灭屏、系统锁屏没解开时也让开，不挡解锁。盖不盖由 syncCover 按此刻的前台定，前台一换、每 2 秒各看一次。
 //   · 轻度：不拦，到前台发一条通知，同一个应用 10 分钟最多一条；带限制的超了才提醒（同桌面端）。
 //   · 总开关「在这台手机上执行」默认关（锁屏强度会把名单外的应用都拦掉，不能悄悄生效）。
-//   · 拦截页上能「申请结束这一段」：冷却 60 秒（同桌面端软锁）后结束，到会拦的规则里最早结束的那一刻之前手机不再拦。
+//   · 拦截页和锁屏上都能「申请结束这一段」：冷却 60 秒（同桌面端软锁）后结束，到会拦的规则里最早结束的那一刻之前手机不再拦。
 //   拦截放在感知层那个无障碍服务里（SolevupAccessibilityService 只转发事件），出错只记日志，不拖垮感知。
 // ══════════════════════════════════════════════
 
@@ -56,6 +59,8 @@ object WatchEnforcer {
   private const val FETCH_DEBOUNCE_MS = 800L
   private const val FLUSH_EVERY_MS = 30_000L
   private const val SAME_BLOCK_MS = 1_500L
+  /** 窗口事件之后隔多久按窗口列表再核一次前台（开应用时桌面的过渡动画会在新应用之后再报一次事件） */
+  private const val SETTLE_MS = 500L
   private const val REMIND_COOLDOWN_MS = 10 * 60_000L
   private const val EXEMPT_CACHE_MS = 60_000L
   const val STOP_COOLDOWN_SECS = 60L
@@ -94,6 +99,12 @@ object WatchEnforcer {
   private var lastBlockAt = 0L
   private val lastRemindAt = mutableMapOf<String, Long>()
   private var exemptCache: Set<String> = emptySet()
+  /** 桌面（启动器）：一直不拦，但锁屏模式下要被锁屏盖住 */
+  private var homeCache: Set<String> = emptySet()
+  /** 系统默认的拨号：锁屏上一直摆着 */
+  private var dialerCache: String? = null
+  /** 锁屏上写的「刚才拦了谁」；锁屏收起就清掉 */
+  private var coverNotice: String? = null
   private var transientCache: Set<String> = TRANSIENT
   private var exemptAt = 0L
   private var activeSignature = ""
@@ -116,6 +127,13 @@ object WatchEnforcer {
   }
 
   private val fetchRunnable = Runnable { fetchNow() }
+  private val settleRunnable = Runnable {
+    try {
+      settleForeground()
+    } catch (t: Throwable) {
+      Log.w(TAG, "settle failed", t)
+    }
+  }
 
   // ── 生命周期 ──
 
@@ -142,6 +160,8 @@ object WatchEnforcer {
   }
 
   fun detach() {
+    WatchCover.hide()
+    main.removeCallbacks(settleRunnable)
     service = null
     main.removeCallbacks(ticker)
     main.removeCallbacks(fetchRunnable)
@@ -169,7 +189,10 @@ object WatchEnforcer {
     init(context)
     prefs.edit().putBoolean(KEY_ENABLED, on).apply()
     if (on) scheduleFetch(0)
-    main.post { judgeForeground(fromTick = true) }
+    main.post {
+      judgeForeground(fromTick = true)
+      syncCover()
+    }
     notifyStatus()
   }
 
@@ -209,6 +232,7 @@ object WatchEnforcer {
     val now = LocalDateTime.now()
     val until = plan.enforcingUntil ?: now.plusMinutes(30)
     prefs.edit().putString(KEY_PAUSED_UNTIL, WatchTime.fmt(until)).remove(KEY_STOP_REQUESTED).apply()
+    main.post { syncCover() }
     notifyStatus()
     return until
   }
@@ -252,6 +276,7 @@ object WatchEnforcer {
         main.post {
           rebuildPlan()
           judgeForeground(fromTick = true)
+          syncCover()
           notifyStatus()
           if (fetchAgain) {
             fetchAgain = false
@@ -281,19 +306,49 @@ object WatchEnforcer {
 
   // ── 前台 ──
 
+  /** 锁屏这一层自己冒出来的窗口事件（不是我们的 Activity）：不算换了前台，感知也不记 */
+  fun isOwnCoverEvent(pkg: String, cls: String?): Boolean {
+    val ctx = appContext ?: return false
+    return WatchCover.isShowing && pkg == ctx.packageName && cls?.endsWith("Activity") != true
+  }
+
   /** 无障碍窗口事件（主线程） */
-  fun onWindowChanged(pkg: String) {
+  fun onWindowChanged(pkg: String, cls: String? = null) {
     val ctx = appContext ?: return
     refreshExempt(ctx)
-    if (pkg in transientCache) return
+    if (pkg in transientCache || isOwnCoverEvent(pkg, cls)) return
     if (foreground != pkg) {
       foreground = pkg
       try {
         judgeForeground(fromTick = false)
+        syncCover()
       } catch (t: Throwable) {
         Log.w(TAG, "judge failed", t)
       }
     }
+    main.removeCallbacks(settleRunnable)
+    main.postDelayed(settleRunnable, SETTLE_MS)
+  }
+
+  /** 真正在前台的应用：窗口列表里获得焦点的那个应用窗口（锁屏是悬浮层，不在里面）；拿不到返回 null */
+  private fun frontApp(): String? {
+    val s = service?.get() ?: return null
+    return try {
+      val apps = s.windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+      val top = apps.firstOrNull { it.isFocused } ?: apps.firstOrNull { it.isActive } ?: apps.firstOrNull()
+      top?.root?.packageName?.toString()
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  /** 按窗口列表把记着的前台纠正过来，变了就重新判断 */
+  private fun settleForeground() {
+    val pkg = frontApp() ?: return
+    if (pkg in transientCache || pkg == foreground) return
+    foreground = pkg
+    judgeForeground(fromTick = false)
+    syncCover()
   }
 
   private fun tick() {
@@ -302,8 +357,10 @@ object WatchEnforcer {
     if (now - lastPlanAt >= PLAN_EVERY_MS) rebuildPlan()
     // 关着时不定时拉（协议志页面打开、改了规则时 JS 会叫 refresh）
     if (isEnabled() && now - lastFetchAt >= FETCH_EVERY_MS) fetchNow()
+    settleForeground()
     sampleUsage(ctx, now)
     judgeForeground(fromTick = true)
+    syncCover()
     if (now - lastFlushAt >= FLUSH_EVERY_MS) {
       lastFlushAt = now
       io.execute { usage.flush(LocalDateTime.now()) }
@@ -392,6 +449,13 @@ object WatchEnforcer {
     lastBlockAt = nowMs
     val label = appLabel(ctx, pkg)
     service?.get()?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+    if (v.lock) {
+      // 锁屏模式：不拉拦截页，回到桌面后锁屏盖上来（syncCover），上面写一句刚才拦了谁
+      coverNotice = "刚才的「$label」：${v.reason}"
+      main.postDelayed({ syncCover() }, 120)
+      recordBlock(pkg, label, v)
+      return
+    }
     val until = p.enforcingUntil
     val intent = Intent(ctx, BlockActivity::class.java).apply {
       addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
@@ -400,7 +464,6 @@ object WatchEnforcer {
       putExtra(BlockActivity.EXTRA_RULE, v.ruleName)
       putExtra(BlockActivity.EXTRA_REASON, v.reason)
       putExtra(BlockActivity.EXTRA_UNTIL, until?.let { WatchTime.untilText(it, LocalDateTime.now()) })
-      if (v.lock) putStringArrayListExtra(BlockActivity.EXTRA_ALLOW, ArrayList(p.allow?.keys.orEmpty().sorted()))
     }
     // 回桌面的动画和拉起拦截页别撞上
     main.postDelayed({
@@ -473,6 +536,42 @@ object WatchEnforcer {
     }
   }
 
+  // ── 锁屏 ──
+
+  /** 锁屏模式下此刻盖不盖：前台在桌面、名单外的应用 → 盖；Solevup、白名单里的、电话和系统设置 → 让开 */
+  private fun syncCover() {
+    val ctx = appContext ?: return
+    val s = service?.get()
+    val now = LocalDateTime.now()
+    val p = plan
+    val locking = s != null && isEnabled() && pausedUntil(now) == null && p.allow != null && p.active.isNotEmpty()
+    if (!locking || !inUse(ctx)) {
+      WatchCover.hide()
+      coverNotice = null
+      return
+    }
+    refreshExempt(ctx)
+    val pkg = foreground
+    val cover = when {
+      pkg == null || pkg in homeCache -> true
+      pkg == ctx.packageName || pkg in exemptCache -> false
+      else -> judge(pkg, p, now) != null
+    }
+    if (!cover) {
+      // 「刚才拦了谁」只在刚拦完那一下有意义：让开过一次就清掉
+      WatchCover.hide()
+      coverNotice = null
+      return
+    }
+    WatchCover.show(s!!, CoverState(
+      rules = p.lockNames.joinToString("、"),
+      until = p.enforcingUntil,
+      allow = p.allow.orEmpty().keys.sortedBy { appLabel(ctx, it) },
+      dialer = dialerCache,
+      notice = coverNotice,
+    ))
+  }
+
   // ── 不拦的应用 ──
 
   private fun refreshExempt(ctx: Context) {
@@ -482,10 +581,14 @@ object WatchEnforcer {
     val pm = ctx.packageManager
     val out = HashSet(ALWAYS_EXEMPT)
     val transient = HashSet(TRANSIENT)
+    val homes = HashSet<String>()
     try {
       val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-      pm.queryIntentActivities(home, PackageManager.MATCH_DEFAULT_ONLY).forEach { out += it.activityInfo.packageName }
+      pm.queryIntentActivities(home, PackageManager.MATCH_DEFAULT_ONLY).forEach { homes += it.activityInfo.packageName }
     } catch (_: Throwable) {}
+    // 自己也能当桌面的不算（比如 Solevup 将来加了桌面入口），设置一类的放行优先
+    homes -= ctx.packageName
+    out += homes
     try {
       val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
       imm?.enabledInputMethodList?.forEach {
@@ -494,9 +597,13 @@ object WatchEnforcer {
       }
     } catch (_: Throwable) {}
     try {
-      (ctx.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager)?.defaultDialerPackage?.let { out += it }
+      (ctx.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager)?.defaultDialerPackage?.let {
+        out += it
+        dialerCache = it
+      }
     } catch (_: Throwable) {}
     exemptCache = out
+    homeCache = homes - ALWAYS_EXEMPT
     transientCache = transient
   }
 

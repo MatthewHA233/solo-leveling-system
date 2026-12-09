@@ -168,8 +168,11 @@ class SolevupAccessibilityService : AccessibilityService() {
     }
     when (e.eventType) {
       AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+        // 监督规则的锁屏那一层自己冒出来的事件：不算换了前台，感知也不记成在用 Solevup
+        val cls = e.className?.toString()
+        if (pkg.isNotEmpty() && WatchEnforcer.isOwnCoverEvent(pkg, cls)) return
         if (pkg.isNotEmpty()) {
-          try { WatchEnforcer.onWindowChanged(pkg) } catch (t: Throwable) { Log.w(TAG, "watch enforcer failed", t) }
+          try { WatchEnforcer.onWindowChanged(pkg, cls) } catch (t: Throwable) { Log.w(TAG, "watch enforcer failed", t) }
         }
         handleWindowState(e)
         maybeSampleTorrent(e, throttle = false)

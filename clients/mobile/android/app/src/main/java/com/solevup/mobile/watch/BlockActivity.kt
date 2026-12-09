@@ -14,16 +14,15 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import java.time.LocalDateTime
 
 // ══════════════════════════════════════════════
-// 手机执行监督规则 · 拦截页（WatchEnforcer 先回桌面再拉起它）
+// 手机执行监督规则 · 拦截页（普通强度；WatchEnforcer 先回桌面再拉起它。锁屏强度不用它，用 WatchCover）
 //   原生画（RN 还没起来时首帧不能慢）。说清楚：哪条规则在管、为什么、管到几点。
-//   出路：回到桌面；锁屏强度时列出白名单里的应用可以直接打开；「申请结束这一段」冷却 60 秒后能结束
+//   出路：回到桌面；「申请结束这一段」冷却 60 秒后能结束
 //   （同桌面端软锁的申请结束 → 冷却 → 确认），结束后到会拦的规则里最早结束的那一刻之前手机不再拦。
 //   颜色照手机端 src/theme.ts（浅色、克制）。
 // ══════════════════════════════════════════════
@@ -35,7 +34,6 @@ class BlockActivity : Activity() {
     const val EXTRA_RULE = "rule"
     const val EXTRA_REASON = "reason"
     const val EXTRA_UNTIL = "until"
-    const val EXTRA_ALLOW = "allow"
 
     private const val BG = 0xFFF4F4F1.toInt()
     private const val SURFACE = 0xFFFFFFFF.toInt()
@@ -95,7 +93,6 @@ class BlockActivity : Activity() {
     val rule = intent.getStringExtra(EXTRA_RULE).orEmpty()
     val reason = intent.getStringExtra(EXTRA_REASON).orEmpty()
     val until = intent.getStringExtra(EXTRA_UNTIL)
-    val allow = intent.getStringArrayListExtra(EXTRA_ALLOW)
 
     val column = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
@@ -121,13 +118,6 @@ class BlockActivity : Activity() {
         card.addView(text("管到 $until", 14f, INK_SOFT))
       }
       column.addView(card)
-    }
-
-    if (allow != null) {
-      column.addView(space(26))
-      column.addView(text(if (allow.isEmpty()) "锁屏时白名单里没有手机应用" else "这时候还能用的", 13f, INK_FAINT))
-      column.addView(space(8))
-      for (pkg in allow) column.addView(appRow(pkg))
     }
 
     column.addView(space(30))
@@ -174,26 +164,6 @@ class BlockActivity : Activity() {
 
   private fun space(h: Int) = View(this).apply { layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, dp(h)) }
 
-  private fun appRow(pkg: String): View {
-    val row = LinearLayout(this).apply {
-      orientation = LinearLayout.HORIZONTAL
-      gravity = Gravity.CENTER_VERTICAL
-      background = rounded(SURFACE, 12, LINE)
-      setPadding(dp(14), dp(10), dp(14), dp(10))
-      layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(8) }
-      setOnClickListener { openApp(pkg) }
-    }
-    val icon = ImageView(this).apply {
-      try { setImageDrawable(packageManager.getApplicationIcon(pkg)) } catch (_: Throwable) {}
-    }
-    row.addView(icon, LinearLayout.LayoutParams(dp(32), dp(32)))
-    row.addView(text(WatchEnforcer.appLabel(this, pkg), 15f, INK).apply {
-      setPadding(dp(12), 0, 0, 0)
-    }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-    row.addView(text("打开", 13f, ACCENT))
-    return row
-  }
-
   private fun renderStop() {
     val wait = WatchEnforcer.stopWaitSecs(this)
     when {
@@ -233,15 +203,6 @@ class BlockActivity : Activity() {
     stopButton.setOnClickListener(null)
     stopHint.text = ""
     cancelButton.visibility = View.GONE
-  }
-
-  private fun openApp(pkg: String) {
-    val launch = packageManager.getLaunchIntentForPackage(pkg) ?: return
-    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    try {
-      startActivity(launch)
-      finish()
-    } catch (_: Throwable) {}
   }
 
   private fun goHome() {

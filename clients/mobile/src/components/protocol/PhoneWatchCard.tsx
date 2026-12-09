@@ -21,7 +21,7 @@ import { parseLocalTime } from './lock-model'
 import { protocolStyles, pTone } from './protocol-ui'
 
 const TICK_MS = 30_000
-const ENABLE_DESC = '打开后，规则名单里的手机应用到点会被拦；锁屏强度的规则会把白名单外的应用都拦住'
+const ENABLE_DESC = '打开后，规则名单里的手机应用到点会被拦；锁屏强度的规则到点会盖上锁屏，只能用 Solevup、电话和白名单里的应用'
 
 function agoText(at: string, now: Date): string {
   const min = Math.floor((now.getTime() - parseLocalTime(at).getTime()) / 60_000)

@@ -112,7 +112,7 @@ function startNowDetails(rule: WatchRule, lib: WatchLibrary, palette: ActivityPa
     const pc = allowed.filter(forComputer).map(nameOf)
     const phone = allowed.filter(forPhone).map(nameOf)
     lines.push(`电脑锁屏：这段时间只能用 Solevup${pc.length > 0 ? ` 和 ${namesText(pc)}` : ''}，别的窗口一打开就会被最小化。`)
-    lines.push(`手机：${phone.length > 0 ? `只能用 ${namesText(phone)}，` : ''}白名单外的应用一打开就会被拦下。`)
+    lines.push(`手机锁屏：这段时间只能用 Solevup、电话${phone.length > 0 ? ` 和 ${namesText(phone)}` : ''}，桌面也会被锁屏盖住。`)
     return lines
   }
   if (rule.strength === 'light') {

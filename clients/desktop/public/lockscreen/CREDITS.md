@@ -2,6 +2,7 @@
 
 全部来自维基共享资源（Wikimedia Commons），许可是 CC0 或公有领域：可以商用、可以修改，不用署名。锁屏左下角仍写上作者。
 原图，没有缩小或重新压缩。哪张用在哪个时段见 `src/lib/lockscreen-photos.ts`。
+手机端用的是这几张裁成竖屏 1080×2400、重新压缩过的版本：`clients/mobile/android/app/src/main/res/drawable-nodpi/lock_*.jpg`（`WatchCover.kt`）。
 
 | 文件 | 作者 | 许可 | 出处 |
 |---|---|---|---|

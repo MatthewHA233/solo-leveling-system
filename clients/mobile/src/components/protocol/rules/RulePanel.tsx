@@ -41,7 +41,7 @@ const DEFAULT_END = 18 * 60
 const PHONE_NOTE: Readonly<Record<WatchStrength, string>> = {
   light: '手机上：名单里的应用打开时发通知提醒',
   normal: '手机上：名单里的应用一打开就退回桌面、拉起拦截页',
-  lock: '手机上：白名单之外的应用都拦，拦截页上能直接打开白名单里的',
+  lock: '手机上：盖上一层关不掉的锁屏，只能从锁屏上打开 Solevup、电话和白名单里的应用',
 }
 
 function parseMonthDays(raw: string): number[] {
