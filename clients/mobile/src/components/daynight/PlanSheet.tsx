@@ -2,12 +2,14 @@
 // 昼夜表的「计划」底部弹窗：浮岛与日程 / 计划安排 两页（对应 desktop 右侧栏 components/daynight/PlanSidePanel.tsx）
 //   desktop 的切换键在底部（顶上右角是外层面板的关闭键）；手机端放顶部，和其他底部弹窗一样上面是把手
 //   计划安排里点一条任务 = 选它当画笔，并关掉弹窗回昼夜表去涂
+//   浮岛那页要的这一天的方案（plan）和近几天的情况（slips）从 useIslands 原样往下传
 // ══════════════════════════════════════════════
 
 import { useEffect, useRef, useState } from 'react'
 import { Animated, Dimensions, Easing, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native'
 import type { ActivityPalette, PlanNode } from '../../types'
-import type { Island, IslandPlacement } from '../../lib/islands/island-model'
+import type { Island } from '../../lib/islands/island-model'
+import type { DayPlan, PlannedPlacement, SlipStat } from '../../lib/islands/day-plan'
 import { theme } from '../../theme'
 import IslandPanel from './IslandPanel'
 import PlanTodoPanel from './PlanTodoPanel'
@@ -18,7 +20,11 @@ export interface PlanSheetProps {
   selectedDate: Date
   palette: ActivityPalette
   islands: readonly Island[]
-  placements: readonly IslandPlacement[]
+  placements: readonly PlannedPlacement[]
+  /** 这一天的方案（A → B → C） */
+  plan: DayPlan
+  /** 各条近几天被挪 / 放下了几天 */
+  slips: ReadonlyMap<string, SlipStat>
   islandsError: string | null
   onIslandsChanged: () => void
   /** 当前清单（selectedProjectTagId）下的任务 */
@@ -48,6 +54,8 @@ export default function PlanSheet({
   palette,
   islands,
   placements,
+  plan,
+  slips,
   islandsError,
   onIslandsChanged,
   planNodes,
@@ -115,6 +123,8 @@ export default function PlanSheet({
                   palette={palette}
                   islands={islands}
                   placements={placements}
+                  plan={plan}
+                  slips={slips}
                   loadError={islandsError}
                   onChanged={onIslandsChanged}
                 />

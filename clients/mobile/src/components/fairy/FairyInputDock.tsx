@@ -7,7 +7,7 @@
 //   · 模型下拉换成现成的 QuickModelSheet；chip 上直接带额度小环
 //   · 右 Alt 提示换成「按住说话」：没有文字时发送键变麦克风（沿用 ChatScreen 的交互），是否提供由调用方决定
 //   · 图片走系统选择器；桌面端是选图按钮和粘贴
-//   · 处理中也能发送：这句先排队，不打断（chat-send createQueueFlow），两端一样
+//   · 处理中也能发送：这句先排队，不打断（chat-send createQueueFlow），两端一样；选图同样不拦（桌面端选图键回复途中也能点）
 //   · 处理中多一个停止键（桌面端还能按 Esc）
 // 麦克风处理中也能按，按下就打断回复（对应桌面端右 Alt）
 // ══════════════════════════════════════════════
@@ -148,6 +148,7 @@ export default function FairyInputDock({
     ? '当前：实时语音（实验）——说话交给独立的小模型，打字仍走常规模型。点击切回级联语音'
     : '当前：级联语音（推荐）——说话和打字都是同一个 Fairy。点击切换实时语音（实验）'
   const modelTip = isOmniMode ? 'Fairy 实时语音模型（实验，只管语音）' : 'Fairy 聊天模型（打字和语音共用）'
+  const sendTip = isProcessing ? '发送：Fairy 回复途中发的话先排队，不打断' : '发送'
 
   return (
     <View style={[styles.dock, { paddingHorizontal: gutter }]}>
@@ -184,7 +185,6 @@ export default function FairyInputDock({
         {onPressAttach && (
           <Pressable
             style={styles.roundKey}
-            disabled={isProcessing}
             accessibilityRole="button"
             accessibilityLabel="添加图片"
             onPress={handleAttach}
@@ -227,8 +227,9 @@ export default function FairyInputDock({
             style={[styles.send, !canSend && styles.disabled]}
             disabled={!canSend}
             accessibilityRole="button"
-            accessibilityLabel="发送"
+            accessibilityLabel={sendTip}
             onPress={handleSend}
+            onLongPress={() => showTip(sendTip)}
           >
             <Text style={styles.sendText}>↑</Text>
           </Pressable>

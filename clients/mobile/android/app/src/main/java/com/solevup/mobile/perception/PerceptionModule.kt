@@ -438,6 +438,23 @@ class PerceptionModule(private val reactContext: ReactApplicationContext) :
     }
   }
 
+  /** 洪流域抓取开关（默认关） */
+  @ReactMethod
+  fun getTorrentCaptureEnabled(promise: Promise) {
+    try { promise.resolve(db.torrentCaptureEnabled()) }
+    catch (e: Throwable) { promise.reject("TORRENT_CAPTURE_FLAG_FAILED", e.message, e) }
+  }
+
+  @ReactMethod
+  fun setTorrentCaptureEnabled(enabled: Boolean, promise: Promise) {
+    try {
+      db.setTorrentCaptureEnabled(enabled)
+      promise.resolve(enabled)
+    } catch (e: Throwable) {
+      promise.reject("TORRENT_CAPTURE_FLAG_FAILED", e.message, e)
+    }
+  }
+
   @ReactMethod
   fun clearTorrentCaptures(promise: Promise) {
     try { promise.resolve(db.clearTorrentCaptures().toDouble()) }

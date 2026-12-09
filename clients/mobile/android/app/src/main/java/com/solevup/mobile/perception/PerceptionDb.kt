@@ -1629,6 +1629,16 @@ class PerceptionDb(context: Context) :
     val rawBytes: Long,
   )
 
+  /** 洪流域抓取（B 站 / 微信里看到的内容）：默认关，主人在感知层里打开。
+   *  无障碍服务每个事件都读一次；SharedPreferences 同名文件进程内是同一份，改了立刻生效 */
+  fun torrentCaptureEnabled(): Boolean {
+    return prefs().getBoolean(PREF_TORRENT_CAPTURE_ENABLED, false)
+  }
+
+  fun setTorrentCaptureEnabled(enabled: Boolean) {
+    prefs().edit().putBoolean(PREF_TORRENT_CAPTURE_ENABLED, enabled).apply()
+  }
+
   fun torrentRawLimitMb(): Int {
     return prefs().getInt(PREF_TORRENT_RAW_LIMIT_MB, DEFAULT_TORRENT_RAW_LIMIT_MB)
   }
@@ -1761,6 +1771,7 @@ class PerceptionDb(context: Context) :
     private const val DAY_MS = 24L * 60L * 60L * 1000L
     private const val PREFS_NAME = "solevup_perception"
     private const val PREF_TORRENT_RAW_LIMIT_MB = "torrent_raw_limit_mb"
+    private const val PREF_TORRENT_CAPTURE_ENABLED = "torrent_capture_enabled"
     private const val DEFAULT_TORRENT_RAW_LIMIT_MB = 256
     private const val MIN_TORRENT_RAW_LIMIT_MB = 16
     private const val MAX_TORRENT_RAW_LIMIT_MB = 4096

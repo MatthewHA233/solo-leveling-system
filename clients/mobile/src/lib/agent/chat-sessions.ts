@@ -6,6 +6,8 @@
 //   · 切会话时也丢掉还没变成消息的录音和实时语音这一轮（桌面端切会话只停回复）
 //   · 写库返回的 sessionId 变了 = 会话被另一台设备删除，消息改道到了新会话，这里切过去
 //   · 订阅 SolevupDbChanged：同步进来的改动要反映到列表、标题和当前会话
+//   · 别的设备录的语音：桌面端录音文件到了本机才给播放地址；手机端有路径就显示语音条，
+//     文件还没拉到时点了提示「不在这台设备上」（useAudioPlayback.ts），拉到后自动可放
 // ══════════════════════════════════════════════
 
 import { DeviceEventEmitter } from 'react-native'
@@ -143,7 +145,7 @@ function timeMs(value: string): number {
 export interface SessionFlow {
   readonly titleFlow: TitleFlow
   readonly boot: () => Promise<void>
-  /** 把这几行写进 sid：还是当前会话就整表回写（native 按 id 合并），已切走的只写这几行 */
+  /** 把这几行写进 sid（只写这几行，native 按 id 合并）；还是当前会话的话缓冲里同 id 的也换掉 */
   readonly persistRows: (sid: string | null, rows: readonly SessionMessage[]) => Promise<void>
   /** sid 被改道过就跟到最新的会话 */
   readonly follow: (sid: string | null) => string | null
@@ -374,19 +376,22 @@ export function createSessionFlow(core: ChatCore, onSessionChange: () => void): 
     }
   }
 
-  /** 同步带来的新行合进当前会话；缓冲也换成库里最新的，否则下次整表回写会把别处改的内容盖回去 */
-  const syncCurrentFromDb = async () => {
+  /**
+   * 同步带来的新行合进当前会话；缓冲也换成库里最新的，否则下次整表回写会把别处改的内容盖回去。
+   * 返回这次读到的当前会话的行（attachArrivedAudio 接着用，不再读一遍）；没读就返回 null
+   */
+  const syncCurrentFromDb = async (): Promise<readonly SessionMessage[] | null> => {
     const sid = core.sessionId
-    if (!sid) return
+    if (!sid) return null
     if (core.isProcessing) {
       pendingDbSync = true
-      return
+      return null
     }
     const rows = await fetchSessionMessages(sid)
-    if (sid !== core.sessionId) return
+    if (sid !== core.sessionId) return null
     if (core.isProcessing) {
       pendingDbSync = true
-      return
+      return rows
     }
     // 比缓冲里最早那行还早的不算「新」
     const earliest = core.persistedBuffer[0] ? timeMs(core.persistedBuffer[0].timestamp) : 0
@@ -399,9 +404,46 @@ export function createSessionFlow(core: ChatCore, onSessionChange: () => void): 
     core.persistedBuffer = [...rows, ...unwritten]
     // 另一台设备写的压缩摘要不接到这里：这边的历史没按它压，界面提示的位置也不对，下次打开会话再显示
     const fresh = unseen.filter((r) => !isCompactSummaryRow(r))
-    if (fresh.length === 0) return
+    if (fresh.length === 0) return rows
     core.setConversation([...core.conversation, ...rowsToLLMMessages(fresh)])
     core.setMessages((prev) => [...prev, ...sessionMessagesToChatMessages(fresh)])
+    return rows
+  }
+
+  /**
+   * 界面上已经有、当时还没挂录音的语音（对端的回复先同步过来，朗读的录音落盘后才补路径；
+   * 或者路径到了、文件刚拉到）：库里有路径了就给气泡挂上（对齐 desktop App.tsx attachArrivedAudio）。
+   * 差异：桌面端等录音文件到了本机才挂；手机端路径一到就挂（和打开会话时一样），
+   * 文件还没到时点播放提示「不在这台设备上」，拉到后 useAudioPlayback 自己清掉提示（changed.chatAudio > 0）。
+   * 手机端界面消息带库里的 id，按 id 认；桌面端按「角色 + 时间」认
+   */
+  const attachArrivedAudio = async (known?: readonly SessionMessage[] | null) => {
+    const sid = core.sessionId
+    if (!sid) return
+    const rows = known ?? await fetchSessionMessages(sid)
+    if (sid !== core.sessionId) return
+    const arrived = new Map<string, SessionMessage>()
+    for (const r of rows) {
+      if (r.id && r.audioPath && (r.role === 'user' || r.role === 'assistant')) arrived.set(r.id, r)
+    }
+    if (arrived.size === 0) return
+    let attached = false
+    const next = core.messages.map((m) => {
+      if (m.audio?.path || m.tool || m.role === 'system') return m
+      const row = arrived.get(m.id)
+      if (!row?.audioPath) return m
+      attached = true
+      return {
+        ...m,
+        audio: {
+          ...m.audio,
+          path: row.audioPath,
+          ...(row.durationMs != null ? { durationMs: row.durationMs } : {}),
+          ...(m.content ? { transcript: m.content } : {}),
+        },
+      }
+    })
+    if (attached) core.setMessages(() => next)
   }
 
   const onDbChanged = async (changed: Record<string, number | undefined>) => {
@@ -409,6 +451,11 @@ export function createSessionFlow(core: ChatCore, onSessionChange: () => void): 
     if ((changed.modelRegistry ?? 0) > 0) void refreshModelCatalog()
     if ((changed.settings ?? 0) > 0) {
       core.applySyncedSettings().catch((e) => console.warn('[Chat] 读取同步设置失败', e))
+    }
+    // 只拉到了录音文件（直推后回头拉的那一下）：给还没挂上的补上
+    if ((changed.chatAudio ?? 0) > 0 && !changed.chatSessions && !changed.chatMessages) {
+      await attachArrivedAudio()
+      return
     }
     if (!changed.chatSessions && !changed.chatMessages) return
     refreshSessions()
@@ -422,7 +469,13 @@ export function createSessionFlow(core: ChatCore, onSessionChange: () => void): 
       }
       return
     }
-    if (changed.chatMessages) await syncCurrentFromDb()
+    if (changed.chatMessages) {
+      const rows = await syncCurrentFromDb()
+      // syncCurrentFromDb 只接新行；已经在界面上的那几条可能刚补上录音路径
+      await attachArrivedAudio(rows)
+    } else if ((changed.chatAudio ?? 0) > 0) {
+      await attachArrivedAudio()
+    }
   }
 
   const subscribeDbChanges = () => {

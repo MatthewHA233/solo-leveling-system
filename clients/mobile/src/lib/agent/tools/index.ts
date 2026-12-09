@@ -6,19 +6,13 @@
 import { isDesktopUnreachable } from '../../desktop-api'
 import type { ToolDefinition } from '../../llm/types'
 import { getActivityTags } from './activity-tools'
-import { getAnchors, updateAnchor } from './anchor-tools'
 import { DAYNIGHT_TOOLS } from './daynight-tools'
+import { DAY_PLAN_TOOLS } from './dayplan-tools'
 import { getBiliHistory } from './bili-tools'
 import { editFile, readFile, writeFile } from './file-tools'
 import { getAppUsage, getComputerStatus } from './perception-tools'
-import {
-  createThoughtCard,
-  getThoughtCards,
-  getVideoTranscript,
-  listBrokenThoughtCards,
-  repairBrokenThoughtCard,
-  updateThoughtCard,
-} from './thought-tools'
+import { NOTE_TOOLS } from './note-tools'
+import { THOUGHT_TOOLS } from './thought-tools'
 import { TRANSCRIBE_TOOLS } from './transcribe-tools'
 import { desktopOfflineText, type Tool } from './types'
 
@@ -36,24 +30,28 @@ export {
 
 // ── Registry ──
 
+// 和 desktop 的不同：desktop 还有 APP_TOOLS（电脑上各应用用了多久、给应用分类）、PASS_TOOLS（开小道，放行的是电脑上的锁）
+// 和 PROTOCOL_TOOLS（读协议、立协议），这几组只在桌面端（立协议要主人在电脑上开口），手机端不带
+// 当天的方案只存在电脑上：两个工具标上 desktop，连不上时照 desktopOfflineText 说（读不到 / 没改成）
+const [getDayPlanTool, adjustDayPlanTool] = DAY_PLAN_TOOLS
+const DAY_PLAN_ON_DESKTOP: readonly Tool[] = [
+  { ...getDayPlanTool, desktop: { read: '今天的方案' } },
+  { ...adjustDayPlanTool, desktop: { write: '重排今天的安排' } },
+]
+
 const ALL_TOOLS: readonly Tool[] = [
   getAppUsage,
   getActivityTags,
   getComputerStatus,
   getBiliHistory,
-  getThoughtCards,
-  createThoughtCard,
-  updateThoughtCard,
-  getAnchors,
-  updateAnchor,
-  listBrokenThoughtCards,
-  getVideoTranscript,
-  repairBrokenThoughtCard,
+  ...THOUGHT_TOOLS,
   readFile,
   writeFile,
   editFile,
   ...DAYNIGHT_TOOLS,
   ...TRANSCRIBE_TOOLS,
+  ...DAY_PLAN_ON_DESKTOP,
+  ...NOTE_TOOLS,
 ]
 
 /** 发给 AI 的工具定义列表（OpenAI function calling 格式） */

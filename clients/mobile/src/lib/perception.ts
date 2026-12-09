@@ -230,6 +230,8 @@ interface PerceptionNative {
   getTorrentStats(): Promise<TorrentStats>
   setTorrentRawLimitMb?(rawLimitMb: number): Promise<TorrentRawLimitResult>
   clearTorrentCaptures(): Promise<number>
+  getTorrentCaptureEnabled?(): Promise<boolean>
+  setTorrentCaptureEnabled?(enabled: boolean): Promise<boolean>
   getTorrentFormalMaxSourceEndMs?(dateKey: string): Promise<number>
   getTorrentFormalParserVersions?(dateKey: string): Promise<Array<{ parserId: string; parserVersion: number }>>
   saveTorrentFormalDay?(
@@ -581,6 +583,21 @@ export async function setTorrentRawLimitMb(rawLimitMb: number): Promise<TorrentR
     throw new Error('当前安装包缺少洪流域 raw 上限接口，请安装新版 debug/release 包')
   }
   return Native.setTorrentRawLimitMb(rawLimitMb)
+}
+
+/** 洪流域抓取（B 站 / 微信里看到的内容）开没开；默认关。旧安装包没有这个接口时当作开着（旧包一直在抓） */
+export async function getTorrentCaptureEnabled(): Promise<boolean> {
+  if (!Native) return false
+  if (typeof Native.getTorrentCaptureEnabled !== 'function') return true
+  return Native.getTorrentCaptureEnabled()
+}
+
+export async function setTorrentCaptureEnabled(enabled: boolean): Promise<boolean> {
+  if (!Native) return enabled
+  if (typeof Native.setTorrentCaptureEnabled !== 'function') {
+    throw new Error('当前安装包缺少洪流域抓取开关，请安装新版安装包')
+  }
+  return Native.setTorrentCaptureEnabled(enabled)
 }
 
 export async function clearTorrentCaptures(): Promise<number> {

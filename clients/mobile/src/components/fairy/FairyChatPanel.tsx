@@ -2,7 +2,7 @@
 // Fairy 聊天面板组合件（对应 desktop ChatPanel 的主体）
 // 纯组件层：状态全部走 props，不依赖 chat-controller；接线在 AgentPanel。
 //
-// 自上而下：头部 → 会话条 → 消息列表 → 注视提示 → 正在听 → 输入坞。
+// 自上而下：头部 → 会话条 → 消息列表 → 注视提示 → 笔记提议卡片 → 正在听 → 输入坞（顺序同桌面端）。
 // 键盘避让、面板定位、顶部拖拽调高都在调用方：
 //   · 调高：把 Animated 高度传给 listContainerStyle（默认 flex:1）
 //   · 拖拽把手：把 panHandlers 传给 headerPanHandlers
@@ -17,6 +17,7 @@ import DebugRequestModal, { OmniDebugModal } from './DebugRequestModal'
 import { FairyHeader, SessionStrip } from './FairyHeader'
 import FairyInputDock from './FairyInputDock'
 import FairyMessageList from './FairyMessageList'
+import NoteProposalCards from './NoteProposalCards'
 import { GazeBar, ListeningBar } from './FairyStatusBars'
 import type { FairyGazeTarget, FairyJumpTarget, FairyMessage, FairyState, OmniDebugInfo } from './types'
 
@@ -154,6 +155,8 @@ export default function FairyChatPanel({
       {activeOmniDebug && <OmniDebugModal info={activeOmniDebug} onClose={closeOmniDebug} />}
 
       {gazeTarget && <GazeBar target={gazeTarget} onClear={onClearGaze} gutter={gutter} />}
+      {/* Fairy 提议往笔记里记一条：主人在这里定（没有提议时不占地方） */}
+      <NoteProposalCards />
       {listening && <ListeningBar recordMs={recordMs} gutter={gutter} />}
 
       <View style={styles.rule} />

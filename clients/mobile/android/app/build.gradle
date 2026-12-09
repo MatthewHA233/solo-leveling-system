@@ -142,6 +142,9 @@ android {
 dependencies {
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
+    // 纯算法的 JVM 单测（watch/ 的计划和计时）：./gradlew :app:testReleaseUnitTest
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20180813")  // 安卓自带的 org.json 在 JVM 单测里是桩
 
     if (hermesEnabled.toBoolean()) {
         implementation("com.facebook.react:hermes-android")

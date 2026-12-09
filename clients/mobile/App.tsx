@@ -14,7 +14,7 @@ import VoiceGestureOverlay, { type VoiceZone } from './src/components/VoiceGestu
 import AgentPanel from './src/components/AgentPanel'
 import DayNightScreen from './src/screens/DayNightScreen'
 import PerceptionScreen from './src/screens/PerceptionScreen'
-import TorrentScreen from './src/screens/TorrentScreen'
+import NotesScreen from './src/screens/NotesScreen'
 import ProtocolScreen from './src/screens/ProtocolScreen'
 import { theme } from './src/theme'
 import { stopFairyAudio } from './src/components/fairy/useAudioPlayback'
@@ -22,10 +22,11 @@ import { chatController } from './src/lib/agent/chat-controller'
 import { useChatSelector } from './src/lib/agent/use-chat-controller'
 // 触发 SyncServerModule 加载：它注册后 SolevupDbChanged 才能到 JS（inlineRequires 下不碰就不加载）
 import './src/lib/syncserver'
+import { startNotesAutoSync } from './src/lib/notes/notes-sync'
 
 // 页面没有 props：录音计时、面板开关让 AppContent 重渲染时直接跳过它们
 const StageDayNight = memo(DayNightScreen)
-const StageTorrent = memo(TorrentScreen)
+const StageNotes = memo(NotesScreen)
 const StageProtocol = memo(ProtocolScreen)
 const StagePerception = memo(PerceptionScreen)
 
@@ -61,6 +62,8 @@ function AppContent() {
 
   useEffect(() => {
     void chatController.init()
+    // 笔记镜像：读进内存，之后自己按时同步（洪流域那一页打开时也会同步一轮）
+    startNotesAutoSync()
   }, [])
 
   const zoneAt = useCallback((_x: number, y: number): VoiceZone => {
@@ -122,7 +125,7 @@ function AppContent() {
         {tab === 'daynight' ? (
           <StageDayNight />
         ) : tab === 'torrent' ? (
-          <StageTorrent />
+          <StageNotes />
         ) : tab === 'protocol' ? (
           <StageProtocol />
         ) : (

@@ -6,7 +6,7 @@
 //   Fairy 拟的锚点句先挂在卡片上游离着（notes_loose.rs），主人整理时再归到锚点底下。
 //   2026-12-01 迁移以前这些工具读写的是洪流域的旧表（旧想法卡、旧锚点、绑定）；旧表留着没删，这里不再碰。
 //   改锚点句的工具在 agent-tools-notes.ts（UpdateAnchorSentence）。
-//   只有桌面端这样；手机端的同名工具（mobile lib/agent/tools/thought-tools.ts）还走旧入口，读到的是旧表里那一份。
+//   手机端是 mobile lib/agent/tools/thought-tools.ts，同样读写笔记；连不上电脑时查卡读手机上的笔记镜像。
 // ══════════════════════════════════════════════
 
 import { addBinding, addContextCard, updateContextCard } from '../local-api'

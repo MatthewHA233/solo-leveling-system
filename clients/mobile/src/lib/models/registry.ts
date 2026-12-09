@@ -311,12 +311,24 @@ export const MODEL_SEEDS: ModelDef[] = expandSeeds()
 let catalogCache: ModelDef[] = MODEL_SEEDS
 let catalogById = new Map(MODEL_SEEDS.map((m) => [m.id, m]))
 let ensurePromise: Promise<ModelDef[]> | null = null
+const catalogListeners = new Set<(models: ModelDef[]) => void>()
+
+/**
+ * 模型表重新载入后通知（对应 desktop 的 model-catalog-updated 事件）。
+ * 启动时从 models.dev 拉来的 Claude、Gemini 比输入坞第一次读库晚，拉完要重读一遍，chip 上才显示得出名字；
+ * 同步导入了新的 model_registry 后 refreshModelCatalog 也会走到这里
+ */
+export function subscribeModelCatalog(fn: (models: ModelDef[]) => void): () => void {
+  catalogListeners.add(fn)
+  return () => { catalogListeners.delete(fn) }
+}
 
 function setCatalogCache(models: ModelDef[]): ModelDef[] {
   // 原生模块不可用或读出空表时留着种子，别让选择器和计费说明变空
   if (models.length === 0) return catalogCache
   catalogCache = models
   catalogById = new Map(models.map((m) => [m.id, m]))
+  for (const fn of catalogListeners) fn(catalogCache)
   return catalogCache
 }
 
@@ -443,6 +455,9 @@ export const FEATURE_SPECS: readonly FeatureSpec[] = [
   { feature: 'ocr_article_stitch', label: 'B 站滚动文章·缝合', category: 'text', hint: '滚动文章逐帧 OCR（qwen-vl-ocr）后，把碎片去重缝合成带时间戳字幕的文本模型（建议中高质量）' },
   { feature: 'context_anchor', label: '语境锚定', category: 'text', hint: '对着语境卡聊天时定位原文片段 + 提取锚点句' },
   { feature: 'thought_distill', label: '想法沉淀', category: 'text', hint: '日常聊天判断值不值得记成想法卡（建议低价模型）' },
+  { feature: 'anchor_challenge', label: '锚点句·考我一下', category: 'text', hint: '笔记右侧栏：给你写的锚点句出一道它可能解释不了的题（建议中高质量模型）' },
+  { feature: 'anchor_placement', label: '锚点目录·提议归到哪', category: 'text', hint: '笔记「全部领域」页：给还没归领域的锚点提议挂到哪，你一条条认（建议中高质量模型）' },
+  { feature: 'article_summary', label: '文章梗概', category: 'text', hint: '笔记：页面标成自己写的文章后，写一段梗概显示在想法卡片里' },
   { feature: 'anchor_extract', label: '框选锚点提取', category: 'text', hint: '手动框选语境后从原话提取锚点句' },
   { feature: 'anchor_embedding', label: '锚点语义嵌入', category: 'embedding', hint: '锚点域地图的球定位（语义近 = 空间近）', allowedCategories: ['embedding'] },
   { feature: 'fairy_voice_asr', label: 'Fairy 语音识别', category: 'asr', hint: '按住说话的流式识别（带热词与对话上下文）', allowedCategories: ['asr'] },

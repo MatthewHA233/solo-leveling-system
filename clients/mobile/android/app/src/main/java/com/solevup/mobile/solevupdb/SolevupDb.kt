@@ -373,6 +373,10 @@ class SolevupDb(context: Context) :
       "bili_audio_transcribe" to "qwen3.5-omni-flash",
       "context_anchor" to "qwen3.6-flash",
       "anchor_extract" to "qwen3.6-flash",
+      // 笔记的三个功能手机端还不跑，绑定照样种上：绑定跟着同步走，模型中心和用量筛选按完整清单显示
+      "anchor_challenge" to "qwen3.6-plus",
+      "anchor_placement" to "qwen3.6-plus",
+      "article_summary" to "qwen3.6-plus",
       "thought_distill" to "qwen3.6-flash",
       "anchor_cluster_name" to "qwen3.6-flash",
       "anchor_embedding" to "text-embedding-v4",
@@ -2665,9 +2669,11 @@ class SolevupDb(context: Context) :
 
   /**
    * 写入消息并 touch 会话 updated_at（对齐 desktop append_chat_messages）。
-   * desktop 每条只写一次；手机端界面每次把整个列表回写，流式途中也落盘，所以这里多处理几件事：
+   * 两端都只写这次带来的几行，同 id 再写一次按 id 合并（回复出完先落库，朗读的录音落盘后再补路径和时长）。
+   * 手机端同一条可能写好几次（以前整表回写、流式途中也落盘），所以这里多处理几件事：
    * - 内容没变的行不动，否则增量日志每轮都要重发整个会话；
    * - 已有的行只更新带来的非空字段：回写时没有 tool_calls / usage，角色也可能被界面映射过，不能覆盖；
+   * - 只补了用量、时长的不登记同步日志，补上录音路径的要登记（desktop 同规则）；
    * - 空的流式占位不入库，否则第一个字到达前同步一次，对端就多一条空消息。
    * 返回 false = 会话已是墓碑，写入被拒。
    */
@@ -2723,8 +2729,12 @@ class SolevupDb(context: Context) :
             arrayOf(merged.content, merged.audioPath, merged.durationMs, merged.usageJson, merged.reasoning,
                     merged.toolCalls, merged.toolCallId, merged.name, r.id),
           )
-          // chat_messages 没有 UPDATE 触发器，手动登记才会发给对端（对端按 chatMessageGrows 接受变长的版本）
-          db.execSQL("INSERT OR REPLACE INTO chat_sync_log (kind, entity_id) VALUES ('m', ?)", arrayOf(r.id))
+          // chat_messages 没有 UPDATE 触发器，手动登记才会发给对端（对端按 chatMessageGrows 接受变长的版本；
+          // 内容没变长但补上了录音路径的，对端只补路径，再凭它来拉录音文件，规则见 desktop chat_audio.rs）。
+          // 只补了用量、时长的不登记：对端合并时用不上（desktop append_chat_messages 同样不登记）
+          if (merged.copy(usageJson = local.usageJson, durationMs = local.durationMs) != local) {
+            db.execSQL("INSERT OR REPLACE INTO chat_sync_log (kind, entity_id) VALUES ('m', ?)", arrayOf(r.id))
+          }
           changed = true
         }
       }

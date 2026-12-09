@@ -31,6 +31,7 @@ import {
 } from '../lib/solevupdb'
 // solevupdb_seed 已删除（不再硬编码 9 类 70 标签 seed）；空 palette 由 UI 创建或 LAN 同步拉取。
 import PairingCard from '../components/sync/PairingCard'
+import TorrentEntryCard from '../components/TorrentEntryCard'
 import {
   clearTorrentCaptures,
   collectUsageStats,
@@ -458,6 +459,8 @@ export default function PerceptionScreen() {
 
       <PairingCard />
 
+      <TorrentEntryCard />
+
       <View style={styles.card}>
         <Text style={styles.cardLabel}>Native module 状态</Text>
         <Text style={styles.cardValue}>
@@ -536,7 +539,7 @@ export default function PerceptionScreen() {
       </View>
 
       <View style={styles.card}>
-        <Text style={styles.cardLabel}>洪流域数据存储</Text>
+        <Text style={styles.cardLabel}>应用内容还原 · 数据存储</Text>
         {torrentStatsLoading ? (
           <Text style={styles.cardValue}>统计中…</Text>
         ) : torrentStatsError ? (

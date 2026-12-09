@@ -1,6 +1,6 @@
 // ══════════════════════════════════════════════
 // 想法沉淀（对应 desktop App.tsx handleSend 里的 Distill 段）：后台跑，不阻塞回复
-//   绑定了语境卡（展开转录的那张）→ 锚定到语境卡 + 生成绑定语境的想法卡
+//   绑定了语境卡（展开转录的那张）→ 生成关联那个视频语境页的想法卡，触发它的那段原文作引用（quote），不往视频卡上建高亮
 //   没绑定（日常聊天）→ 生成独立想法卡
 //
 // 和桌面端的差异：写入走 anchor-outbox（桌面端不在线时暂存，连上后补发），不直写 API。
@@ -46,10 +46,10 @@ export async function runThoughtDistill(core: ChatCore, speech: string): Promise
     // 锚定器判"与语境无关/不值得"返回 null → 回落独立沉淀，想法不能丢
     const r = target ? await anchorToContext(target.text, speech) : null
     if (target && r) {
-      const { delivered, highlighted } = await submitContextAnchor(target, r)
+      const { delivered } = await submitContextAnchor(target, r)
       const kw = r.anchors.map((a) => a.keyword).join('、')
       core.addSystemNote(
-        `📍 已锚定到语境${highlighted ? '并高亮原文' : ''}：${r.thought.slice(0, 22)}${r.thought.length > 22 ? '…' : ''}${kw ? `（锚点：${kw}）` : ''}${delivered ? '' : OFFLINE_SUFFIX}`,
+        `📍 已记成想法卡，关联《${target.title}》：${r.thought.slice(0, 22)}${r.thought.length > 22 ? '…' : ''}${kw ? `（锚点：${kw}）` : ''}${delivered ? '' : OFFLINE_SUFFIX}`,
       )
     } else {
       const distilled = await distillThought(speech)

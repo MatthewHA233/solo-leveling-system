@@ -54,6 +54,11 @@ class SyncCoordinator(
   private val pusher = Executors.newSingleThreadScheduledExecutor { r ->
     Thread(r, "solevup-sync-push").apply { isDaemon = true }
   }
+  // 对端直推来消息后回头拉图片、录音文件（desktop pull_chat_files_from 单独起一个任务）：
+  // 录音一个就几 MB，单独一条线程，不挡写入后的直推
+  private val filePuller = Executors.newSingleThreadExecutor { r ->
+    Thread(r, "solevup-sync-files").apply { isDaemon = true }
+  }
   private val pushPending = AtomicBoolean(false)
   // 这一次要推哪些：昼夜表等全量表 / 聊天
   private val dataDirty = AtomicBoolean(false)
@@ -254,9 +259,10 @@ class SyncCoordinator(
     val base = remoteIp?.let { "http://$it:${SyncProtocol.DEFAULT_PORT}" } ?: link.lastBase
     db.touchLinkSynced(deviceId, base)
     listener.onSyncStatus(deviceId, false, true, null)
-    // 直推来的消息可能带图、带录音：不等下一轮，马上去拉文件，拉到了通知界面把占位换成图
+    // 直推来的消息可能带图、带录音：不等下一轮，马上去拉文件，拉到了通知界面把占位换成图、语音能放
+    // （对应 desktop api.rs sync_chat_import → sync_engine.rs pull_chat_files_from）
     if (result.chatMessages > 0) {
-      pusher.execute {
+      filePuller.execute {
         try {
           val n = SyncClient.pullChatImagesFrom(db, base, link.authToken, deviceId)
           if (n > 0) listener.onDbChanged("chat-images", SolevupDb.ImportResult(chatImages = n))

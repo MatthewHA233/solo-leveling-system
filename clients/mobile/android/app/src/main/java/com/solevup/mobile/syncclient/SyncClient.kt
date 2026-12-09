@@ -311,10 +311,11 @@ object SyncClient {
         try {
           tried++
           val url = "$base/api/sync/chat-audio?path=${URLEncoder.encode(path, "UTF-8")}"
-          if (fetchChatAudio(url, token, target)) {
-            pulled++
-          } else {
-            chatAudioMisses[missKey] = System.currentTimeMillis()
+          when (fetchChatAudio(url, token, target)) {
+            true -> { pulled++ }
+            false -> { chatAudioMisses[missKey] = System.currentTimeMillis() }
+            // 本机存不下（改名失败）：不算对端没有，跳过这个接着拉，下一轮再试（desktop 同样只记日志）
+            null -> { Log.w(TAG, "保存录音失败: $path") }
           }
         } finally {
           chatAudioInFlight.remove(path)
@@ -327,10 +328,12 @@ object SyncClient {
   }
 
   /**
-   * false = 对端没有这个文件（旧版对端没有这个接口，也算没有：桌面端回 404，手机端回 200 + JSON）。
+   * true = 拉到并存好了；false = 对端没有这个文件（旧版对端没有这个接口，也算没有：桌面端回 404，
+   * 手机端回 200 + JSON；超过上限、不是 WAV 也算没有）；null = 收到了但本机存不下（改名失败）。
+   * 连不上、令牌失效抛异常，调用方停下这一批（desktop fetch_chat_audio 返回 Err 同样 break）。
    * 录音可能有几十 MB，边收边写临时文件，收完再改名：不占内存，中途断了也不会留下半个文件
    */
-  private fun fetchChatAudio(url: String, token: String, target: File): Boolean {
+  private fun fetchChatAudio(url: String, token: String, target: File): Boolean? {
     val conn = (URL(url).openConnection(Proxy.NO_PROXY) as HttpURLConnection).apply {
       requestMethod = "GET"
       connectTimeout = CONNECT_TIMEOUT_MS
@@ -344,6 +347,8 @@ object SyncClient {
       val code = conn.responseCode
       if (code == HttpURLConnection.HTTP_UNAUTHORIZED) throw SyncException(PAIRING_REJECTED)
       if (code !in 200..299) return false
+      // 对面先说了长度的，超过上限就不收（没说的 = -1，边收边数）
+      if (conn.contentLengthLong > CHAT_AUDIO_MAX_BYTES) return false
       target.parentFile?.mkdirs()
       val head = ByteArray(12)
       var headLen = 0
@@ -373,7 +378,10 @@ object SyncClient {
         part.delete()
         return false
       }
-      if (!part.renameTo(target)) throw SyncException("保存录音失败")
+      if (!part.renameTo(target)) {
+        part.delete()
+        return null
+      }
       return true
     } catch (t: Throwable) {
       part.delete()

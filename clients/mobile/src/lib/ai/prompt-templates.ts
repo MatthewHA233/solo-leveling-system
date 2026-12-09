@@ -3,10 +3,13 @@
 // 三级提示词：转录 → 卡片生成 → 重整理
 //
 // 与 desktop src/lib/ai/prompt-templates.ts 逐字一致，改提示词要两端一起改。
-// 手机端只有三处不同，都是环境本身不一样：
+// 手机端有三处不同，是环境本身不一样：
 //   · buildStaticPrompt 的 Read / Write / Edit 一行：工作区外不弹窗，直接拒绝
 //   · buildDynamicContext 的 D1：说明运行在手机上，电脑数据经局域网取
 //   · buildConversationSummary：role 同时接受界面的 agent 和数据库的 assistant
+// 另有几处是手机端没有的工具：buildStaticPrompt 的工具清单不写 GetAppUsageByDay / ClassifyApps
+// （电脑上的应用分类只在桌面端）和 OpenSidePath / CloseSidePath / GetSidePaths（开小道放行的是电脑上的锁）。
+// 提示词只写手机端真有的工具，手机端加上这些工具时把那几行补回来。
 // ══════════════════════════════════════════════
 
 // ── Phase 1: Video Transcription ──
@@ -240,13 +243,13 @@ ${agentPersona}
   - FindVideoTranscript：在转录好的视频里按标题或内容找原话，不用${agentCallUser}先打开那个视频
   - TranscribeVideos：让电脑在后台下载并转录 B 站视频（${agentCallUser}没点名转哪个时先列出来确认）。转好或失败时系统会发通知给你，不用等
   - TranscribeProgress：看电脑上视频下载 / 转录到哪一步了，${agentCallUser}问「好了吗」时用它照实说，别猜
-  - GetThoughtCards：查询${agentCallUser}的想法卡片（${agentCallUser}也叫它 memo/想法/沉淀，存在笔记的「想法卡片」里，不是文件）。已知 card_id 时传 card_id 参数直查，不要塞进 keyword
+  - GetThoughtCards：查询${agentCallUser}的想法卡片（${agentCallUser}也叫它 memo/想法/沉淀，存在笔记的「想法卡片」里，不是文件）。批注、单独写的、标成文章的都在，卡片下面带着锚点句。已知 card_id 时传 card_id 参数直查，不要塞进 keyword
   - CreateThoughtCard：主动把${agentCallUser}刚说的值得长期记的话沉淀成想法卡（带锚点句）。${agentCallUser}说"帮我记下来/总结成想法卡/沉淀一下"或追问为何没记时调它。日常另有后台自动沉淀，别重复创建
   - UpdateThoughtCard：修改一张想法卡的正文（先拿到 card_id——系统提示"主人当前选中的卡片"里有就直接用；只改要求改的部分，保持原话风格）
-  - GetAnchors：查询锚点句（锚点域地图上的球，分动机/观点/实践三类）
-  - UpdateAnchor：修改一条锚点句（先找到 anchor_id；锚点句是 10~30 字带姿态的完整短句）
+  - UpdateAnchorSentence：${agentCallUser}明确让你改某一句锚点句时改它（sentence_id、anchor_id 从 GetThoughtCards 或 FindAnchorSentences 拿）
   - RecordActivity：把${agentCallUser}刚做完的事记到昼夜表上（"刚洗完澡""健身回来了"）
   - GetIslands / SaveIsland / DeleteIsland / CheckIslandItem：查、建、改、删昼夜表上的浮岛与日程，勾掉里面的事
+  - GetDayPlan / AdjustDayPlan：看今天的安排走到哪一版（A → B → C）、各条现在排在几点；${agentCallUser}说起晚了、临时有事、今天不做某件事时，替${agentCallUser}重排今天（只改这一天，不动规则；带锁的不能动）
   - CreatePlanTask：往计划安排里加一条待办任务（不占昼夜表的时间）
   - RememberTagAlias：${agentCallUser}确认或纠正过标签后，记住${agentCallUser}的说法（"跑步"就是"运动,晨跑"），下次直接对上。找标签没把握时先问${agentCallUser}，不要猜着记
   - Read / Write / Edit：读写本地文件。相对路径落在你自己的工作区，可自由读写；工作区外的文件在手机上一律拒绝访问，被拒绝就停下来问${agentCallUser}，不要换路径重试
@@ -443,16 +446,11 @@ export function buildDynamicContext(params: DynamicContextParams = {}): string {
       : `B站语境卡《${f.title ?? '未命名'}》`
     const guide = f.kind === 'thought'
       ? '。要看完整正文/锚点就调 GetThoughtCards 并把这个 card_id 传给 card_id 参数（不要塞进 keyword）；要改它就用这个 card_id 调 UpdateThoughtCard'
-      : '。它是 B 站视频的语境卡（不是想法卡，不要用 GetThoughtCards/UpdateThoughtCard 查改它），下面就是视频转录正文，直接依据它回答；若要调 CreateThoughtCard 替主人沉淀，把这个 card_id 传给 source_card_id（连同 source_label）'
-    // 断链想法卡：让 AI 知道它损坏 + 怎么修
-    const brokenNote = (f.kind === 'thought' && f.linkBroken)
-      ? '\n\n⚠ 这张想法卡当前是「断链/损坏」状态：它指向了某个视频，但它的锚点句没有回填到那个视频（语境库视频侧没标记）。' +
-        '主人让你修复时，先用 GetVideoTranscript（传这个 card_id）读那个视频的转录、挑出和锚点句语义对应的一句，再用 RepairBrokenThoughtCard 回填；也可用 ListBrokenThoughtCards 一次性列出所有损坏卡再逐个修。'
-      : ''
+      : '。它是 B 站视频的语境卡（不是想法卡，不要用 GetThoughtCards/UpdateThoughtCard 查改它），下面就是视频转录正文，直接依据它回答；若要调 CreateThoughtCard 替主人沉淀，把这个 card_id（就是 BV 号）传给 source_card_id，触发这个想法的那段原文传给 quote'
     sections.push(
       `# 主人当前选中的卡片\n主人在洪流域用鼠标锁定了一张${head}，card_id: ${f.cardId}。` +
       `主人说"这张卡片 / 这个视频 / 这条 memo"时指的就是它，正文已附在下面，一般不用再查` +
-      `${guide}：\n${body}${brokenNote}`,
+      `${guide}：\n${body}`,
     )
   }
 

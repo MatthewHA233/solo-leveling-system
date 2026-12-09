@@ -1,11 +1,18 @@
 // 浮岛 / 日程的编辑表单（新建和修改共用，对应 desktop components/daynight/IslandEditor.tsx）。
 // 只收集输入，校验交给 normalizeRule；时刻是手打的 HH:mm，写错的在这里先拦下（desktop 用时间控件，写不错）
+// 和桌面端的差异：
+//   · 锁名单（desktop IslandLockEditor）还没搬过来，原样带回
+//   · 「退路」字段、校验和桌面端一样（最短几分钟交给 normalizeFallback，不比原来短就等于没定）
+//   · 「属于哪份协议」：协议只在电脑上，经局域网读。桌面端是下拉框，这里是一列可点的行；
+//     读的时候 / 连不上时只显示已经选了的那一份（读到过名字写名字，没读到过写 id），不给改，也不清掉；
+//     没选、又读不到列表时整栏不出（同桌面端：没有可选的就不出）
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import type { ActivityPalette } from '../../types'
 import { DAY_MINUTES, minuteToHHmm, newItemId, normalizeRule, parseHHmm } from '../../lib/islands/island-model'
 import type { IslandItem, IslandKind, IslandRule } from '../../lib/islands/island-model'
+import { fetchProtocols } from '../../lib/protocol/protocol-api'
 import { fonts, theme } from '../../theme'
 import { Field, Key, planStyles } from './plan-ui'
 
@@ -21,6 +28,17 @@ interface Props {
 
 const TAG_RESULT_LIMIT = 8
 const DEFAULT_DURATION = 30
+
+type ProtocolChoice = { readonly id: string; readonly name: string }
+
+/** 协议列表：读着 / 读到了 / 读不到（电脑连不上或出错） */
+type ProtocolList =
+  | { readonly state: 'loading' }
+  | { readonly state: 'ready'; readonly list: readonly ProtocolChoice[] }
+  | { readonly state: 'offline' }
+
+/** 这次打开应用以来读到过的协议名：连不上电脑时，已经选了的那一份尽量写名字而不是 id */
+const knownProtocolNames = new Map<string, string>()
 
 /** 时刻：留空 = null；写了但读不出来就报错，免得悄悄变成 00:00 */
 function timeValue(text: string, label: string): number | null {
@@ -43,7 +61,23 @@ export default function IslandEditor({ palette, initial, initialKind, busy, onSa
   const [durationMin, setDurationMin] = useState(String(initial?.durationMin ?? DEFAULT_DURATION))
   const [items, setItems] = useState<readonly IslandItem[]>(initial?.items ?? [])
   const [enabled, setEnabled] = useState(initial?.enabled ?? true)
+  const [minDuration, setMinDuration] = useState(initial?.fallback?.minDurationMin != null ? String(initial.fallback.minDurationMin) : '')
+  const [keep, setKeep] = useState(initial?.fallback?.keep ?? false)
+  const [protocolId, setProtocolId] = useState<string | null>(initial?.protocolId ?? null)
+  const [protocols, setProtocols] = useState<ProtocolList>({ state: 'loading' })
   const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    fetchProtocols()
+      .then((list) => {
+        list.forEach((p) => knownProtocolNames.set(p.id, p.name))
+        if (alive) setProtocols({ state: 'ready', list: list.map((p) => ({ id: p.id, name: p.name })) })
+      })
+      // 读不到协议就不给选，原来挂着的那份照样带回去
+      .catch(() => { if (alive) setProtocols({ state: 'offline' }) })
+    return () => { alive = false }
+  }, [])
 
   const anchorTag = palette.tags.find((t) => t.id === anchorTagId) ?? null
   const tagResults = useMemo(() => {
@@ -70,9 +104,9 @@ export default function IslandEditor({ palette, initial, initialKind, busy, onSa
         enabled,
         // 锁名单现在只在桌面端编辑；这里原样带回去，免得在手机上改一下就丢了
         lock: initial?.lock ?? null,
-        // 退路和所属协议也只在桌面端编辑，同样原样带回
-        fallback: initial?.fallback ?? null,
-        protocolId: initial?.protocolId ?? null,
+        fallback: { minDurationMin: minDuration.trim() === '' ? null : minDuration, keep },
+        // 连不上电脑时改不了，protocolId 还是原来那一份
+        protocolId,
       })
       setError(null)
       onSave(rule)
@@ -187,6 +221,28 @@ export default function IslandEditor({ palette, initial, initialKind, busy, onSa
         </View>
       </Field>
 
+      <Field label="到点没做上时" hint="当天会自动换到 B 方案把它往后放，还没做上再换到 C。带「做完才解开」的锁的不挪">
+        <View style={styles.cols}>
+          <TextInput
+            value={minDuration}
+            onChangeText={setMinDuration}
+            keyboardType="number-pad"
+            placeholder="最短几分钟"
+            placeholderTextColor={theme.inkFaint}
+            accessibilityLabel="最短几分钟"
+            style={[planStyles.input, styles.flex]}
+          />
+          <Key
+            label={keep ? '保底：再晚也留着' : '排不下就今天放下'}
+            active={keep}
+            onPress={() => setKeep((v) => !v)}
+            style={styles.fallbackKey}
+          />
+        </View>
+      </Field>
+
+      <ProtocolField protocols={protocols} protocolId={protocolId} onChange={setProtocolId} />
+
       {initial && (
         <Key
           label={enabled ? '启用中' : '已停用（不出现在昼夜表上）'}
@@ -203,6 +259,50 @@ export default function IslandEditor({ palette, initial, initialKind, busy, onSa
         <Key label="保存" primary onPress={submit} disabled={busy} style={styles.flex} />
       </View>
     </View>
+  )
+}
+
+/** 属于哪份协议：读到列表时一列可点的行；读着 / 连不上时只显示已经选了的那一份 */
+function ProtocolField({ protocols, protocolId, onChange }: {
+  readonly protocols: ProtocolList
+  readonly protocolId: string | null
+  readonly onChange: (id: string | null) => void
+}) {
+  if (protocols.state !== 'ready') {
+    if (!protocolId) return null
+    return (
+      <Field label="属于哪份协议" hint={protocols.state === 'loading' ? '正在读电脑上的协议…' : '连上电脑后可以改'}>
+        <View style={styles.protocolFixed}>
+          <Text style={styles.protocolFixedText} numberOfLines={1}>{knownProtocolNames.get(protocolId) ?? protocolId}</Text>
+        </View>
+      </Field>
+    )
+  }
+  const { list } = protocols
+  if (list.length === 0 && !protocolId) return null
+  const gone = protocolId != null && !list.some((p) => p.id === protocolId)
+  return (
+    <Field label="属于哪份协议" hint="选了以后，协议不算数的日子（过了期限、不在循环里）这一条不出现">
+      <View style={styles.options}>
+        <OptionRow label="不属于哪份协议" chosen={protocolId == null} onPress={() => onChange(null)} />
+        {gone && <OptionRow label="（那份协议已经不在了）" chosen onPress={() => {}} />}
+        {list.map((p) => <OptionRow key={p.id} label={p.name} chosen={protocolId === p.id} onPress={() => onChange(p.id)} />)}
+      </View>
+    </Field>
+  )
+}
+
+function OptionRow({ label, chosen, onPress }: { readonly label: string; readonly chosen: boolean; readonly onPress: () => void }) {
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="radio"
+      accessibilityState={{ selected: chosen }}
+      style={({ pressed }) => [styles.option, chosen && styles.optionChosen, pressed && !chosen && styles.pressed]}
+    >
+      <Text style={[styles.optionText, chosen && styles.optionTextChosen]} numberOfLines={1}>{label}</Text>
+      {chosen && <Text style={styles.optionMark}>✓</Text>}
+    </Pressable>
   )
 }
 
@@ -251,5 +351,24 @@ const styles = StyleSheet.create({
     backgroundColor: theme.sunk,
   },
   enableKey: { marginBottom: 12 },
+  fallbackKey: { flex: 1, minHeight: 40 },
+  options: {
+    borderRadius: 10, overflow: 'hidden',
+    borderWidth: StyleSheet.hairlineWidth, borderColor: theme.line,
+  },
+  option: {
+    flexDirection: 'row', alignItems: 'center', gap: 8,
+    paddingHorizontal: 12, paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.lineSoft,
+  },
+  optionChosen: { backgroundColor: theme.accentSoft },
+  optionText: { flex: 1, fontSize: 13, color: theme.ink },
+  optionTextChosen: { color: theme.accent, fontWeight: '600' },
+  optionMark: { fontSize: 13, color: theme.accent, fontWeight: '700' },
+  protocolFixed: {
+    minHeight: 40, justifyContent: 'center', paddingHorizontal: 12,
+    borderRadius: 10, backgroundColor: theme.sunk,
+  },
+  protocolFixedText: { fontSize: 13, color: theme.inkSoft },
   actions: { flexDirection: 'row', gap: 10, marginTop: 6 },
 })

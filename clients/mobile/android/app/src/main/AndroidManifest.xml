@@ -48,6 +48,16 @@
         </intent-filter>
       </activity>
 
+      <!-- 手机执行监督规则的拦截页（watch/BlockActivity）：由无障碍服务拉起，不进最近任务，独立任务栈 -->
+      <activity
+        android:name=".watch.BlockActivity"
+        android:exported="false"
+        android:excludeFromRecents="true"
+        android:taskAffinity="com.solevup.mobile.block"
+        android:launchMode="singleTask"
+        android:screenOrientation="portrait"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+
       <!-- 感知层：前台窗口切换监听 (Phase 2)。用户需在 设置→辅助功能 中手动启用。 -->
       <service
         android:name=".perception.SolevupAccessibilityService"

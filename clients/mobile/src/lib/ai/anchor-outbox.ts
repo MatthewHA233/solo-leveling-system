@@ -1,12 +1,15 @@
 // ══════════════════════════════════════════════
 // 想法卡待发送队列 — 提炼结果写到桌面端，连不上时暂存、下次补发，不丢
 //
-// 桌面端 App.tsx 的沉淀是「建想法卡 → 语境卡高亮绑定 → 想法卡自身绑定」连续直写本地 API。
+// 桌面端 App.tsx 的沉淀是「建想法卡 → 想法卡自身挂锚点句」连续直写本地 API，后端把新卡记进笔记的想法卡片
+// （贴着视频时带上触发它的那段原文 quote，卡片关联到那个视频的语境页；9ffeb1e 起不再往旧视频卡上建高亮绑定）。
 // 手机端隔着局域网，任何一步都可能断，所以先把这几步落成一条持久化任务再发：
 //   · 存在 SharedPreferences（设备本地，不走同步）；任务量小，不值得为它建表
 //   · 每写成一步就落盘进度，重试时不会重复建卡
 //   · 请求发出后才断的（响应丢了，桌面端可能已写入）标记 uncertain，重试前先查重
-//   · 想法卡带上说话时刻作为 created_at，补发的卡在语境流里仍排在原来的时间
+//   · 建卡不带 created_at：桌面端把带 created_at 的当成老的迁移脚本，记进旧表、不进笔记。
+//     代价是暂存后补发的卡，时间是电脑收到的那一刻
+//   · 更早版本排进队列的任务可能带着往视频卡上建高亮的绑定（derived），照旧发出去
 // ══════════════════════════════════════════════
 
 import { AppState, DeviceEventEmitter } from 'react-native'
@@ -47,6 +50,8 @@ interface OutboxJob {
   cardText: string
   sourceLabel: string | null
   sourceCardId: string | null
+  /** 触发这个想法的那段原文（贴着视频时），放成卡片最上面的引用；更早版本的任务没有这个字段 */
+  quote?: string | null
   /** 桌面端返回的想法卡 id；有值说明建卡这步已完成 */
   thoughtId: string | null
   /** 还没写成的绑定，按桌面端的先后顺序，写成一条移除一条 */
@@ -58,8 +63,6 @@ interface OutboxJob {
 export interface OutboxSubmitResult {
   /** true = 已写进桌面端；false = 桌面端连不上或拒绝，留在队列里等补发 */
   delivered: boolean
-  /** 语境卡上定位到了原文片段（要建高亮）；独立想法卡恒为 false */
-  highlighted: boolean
 }
 
 export interface OutboxFlushResult {
@@ -110,9 +113,10 @@ function saveJobs(): Promise<void> {
 
 // ── 投递 ──
 
+/** 建卡请求发出去才断的：电脑上可能已经有这张了。卡上的时间是电脑收到的那一刻，只能按正文认（语境流最近的在前） */
 async function findDeliveredCard(job: OutboxJob): Promise<string | null> {
   const feed = await fetchContextFeed()
-  const hit = feed.find((c) => c.kind === 'thought' && c.created_at === job.createdAt && c.text === job.cardText)
+  const hit = feed.find((c) => c.kind === 'thought' && c.text === job.cardText)
   return hit?.id ?? null
 }
 
@@ -131,8 +135,9 @@ async function deliver(job: OutboxJob): Promise<void> {
     job.thoughtId = existing ?? await addContextCard(
       job.cardText,
       job.sourceLabel ?? undefined,
-      job.createdAt,
+      undefined,
       job.sourceCardId ?? undefined,
+      job.quote ?? undefined,
     )
     job.uncertain = false
     await saveJobs()
@@ -246,6 +251,7 @@ async function enqueueAndFlush(
   cardText: string,
   sourceLabel: string | null,
   sourceCardId: string | null,
+  quote: string | null,
   bindings: BindingDraft[],
 ): Promise<boolean> {
   const queue = await loadJobs()
@@ -254,6 +260,7 @@ async function enqueueAndFlush(
     cardText,
     sourceLabel,
     sourceCardId,
+    quote,
     thoughtId: null,
     bindings,
     lastError: null,
@@ -267,7 +274,7 @@ async function enqueueAndFlush(
 
 /** 日常聊天 → 独立想法卡 + 整卡绑定 */
 export async function submitDistilledThought(speech: string, distilled: DistilledThought): Promise<OutboxSubmitResult> {
-  const delivered = await enqueueAndFlush(distilled.cardText, null, null, [{
+  const delivered = await enqueueAndFlush(distilled.cardText, null, null, null, [{
     cardId: null,
     startPos: 0,
     endPos: distilled.cardText.length,
@@ -276,41 +283,22 @@ export async function submitDistilledThought(speech: string, distilled: Distille
     anchors: distilled.anchors,
     derived: false,
   }])
-  return { delivered, highlighted: false }
+  return { delivered }
 }
 
 /**
- * 对着语境卡聊天 → 想法卡（绑定语境来源：完整标题入标签，cardId 入 source_card_id 供点击跳转）
- * + 语境卡上的高亮绑定（定位得到原文片段时）+ 想法卡自身绑定。
+ * 对着语境卡聊天 → 想法卡（标签带语境标题，cardId 是视频的 BV 号，后端拿它关联到那个视频的语境页）
+ * + 想法卡自身挂锚点句。触发这个想法的那段原文作 quote：模型复制常悄悄改标点/空白，能在原文里定位到就用原文的字。
  * target.text 是语境全文，只在这里用来定位，不进队列。
  */
 export async function submitContextAnchor(
   target: { cardId: string; text: string; title: string },
   result: ContextAnchorResult,
 ): Promise<OutboxSubmitResult> {
-  const bindings: BindingDraft[] = []
-  let highlighted = false
-  // 模型复制常悄悄改标点/空白，用归一化模糊定位代替裸 indexOf；
-  // selected_text 取原文切片（位置坐标是原文的，不能存模型副本）
-  if (result.segment) {
-    const span = locateSegment(target.text, result.segment)
-    if (span) {
-      bindings.push({
-        cardId: target.cardId,
-        startPos: span.start,
-        endPos: span.end,
-        selectedText: target.text.slice(span.start, span.end),
-        userSpeech: result.thought,
-        anchors: result.anchors,
-        derived: true,
-      })
-      highlighted = true
-    } else {
-      console.warn('[Anchor] 原文片段定位失败，语境卡上不建高亮（想法卡照常）。模型给的片段：', result.segment.slice(0, 120))
-    }
-  }
-  // 想法卡本身也挂锚点（标签）
-  bindings.push({
+  const span = result.segment ? locateSegment(target.text, result.segment) : null
+  const quote = span ? target.text.slice(span.start, span.end) : (result.segment ?? '')
+  // 锚点句挂到卡片上游离着，主人整理时再归到锚点底下
+  const delivered = await enqueueAndFlush(result.thought, `语境·${target.title}`, target.cardId, quote || null, [{
     cardId: null,
     startPos: 0,
     endPos: result.thought.length,
@@ -318,7 +306,6 @@ export async function submitContextAnchor(
     userSpeech: result.thought,
     anchors: result.anchors,
     derived: false,
-  })
-  const delivered = await enqueueAndFlush(result.thought, `语境·${target.title}`, target.cardId, bindings)
-  return { delivered, highlighted }
+  }])
+  return { delivered }
 }

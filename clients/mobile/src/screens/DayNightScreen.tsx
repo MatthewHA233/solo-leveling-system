@@ -2,6 +2,8 @@
 // 昼夜表 — 鱼眼焦点网格
 // 18 完整行（12×5min）+ 上下缩进行（1hr/格）
 // 同一事件的格子连为一体 · 编辑模式拖拽涂色（可跨行）
+// 浮岛与日程：useIslands 给的落点、这一天的方案、近几天的情况原样交给 PlanSheet（同 desktop App.tsx 交给 IslandPanel）；
+//   格子上的画法不按「今天放下」区分，桌面端主图也没分
 // ══════════════════════════════════════════════
 
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -1514,7 +1516,7 @@ export default function DayNightScreen() {
   }, [blocks, tagById, categoryById])
 
   // ── 计划层派生数据 ──
-  const { islands, placements: islandPlacements, error: islandsError, reload: reloadIslands } =
+  const { islands, placements: islandPlacements, plan: dayPlan, slips: islandSlips, error: islandsError, reload: reloadIslands } =
     useIslands(selectedDate, blocks, palette ?? EMPTY_PALETTE)
   reloadIslandsRef.current = reloadIslands
 
@@ -2789,6 +2791,8 @@ export default function DayNightScreen() {
         palette={palette ?? EMPTY_PALETTE}
         islands={islands}
         placements={islandPlacements}
+        plan={dayPlan}
+        slips={islandSlips}
         islandsError={islandsError}
         onIslandsChanged={reloadIslands}
         planNodes={projectPlanNodes}

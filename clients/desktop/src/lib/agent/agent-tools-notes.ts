@@ -2,7 +2,7 @@
 // Fairy 的笔记工具：读笔记（搜、读一页、找锚点句）+ 提议往笔记里记一条（主人在聊天栏里的选择题上定）
 //   + 主人明确让它改某一句锚点句时直接改（UpdateAnchorSentence）。
 //   笔记是所有文字的底座（components/notes/，后端 notes.rs）。Fairy 不直接往笔记里记新东西：记不记、记成哪句由主人定。
-//   只有桌面端有：手机端还没有笔记。
+//   手机端是 mobile lib/agent/tools/note-tools.ts：读的三个连不上电脑时读手机上的笔记镜像，ProposeNote 不带协议。
 // ══════════════════════════════════════════════
 
 import { blocksToText } from '../../components/notes/note-model'

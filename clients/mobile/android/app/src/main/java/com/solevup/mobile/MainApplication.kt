@@ -8,6 +8,7 @@ import com.facebook.react.ReactNativeApplicationEntryPoint.loadReactNative
 import com.facebook.react.defaults.DefaultReactHost.getDefaultReactHost
 import com.facebook.react.modules.network.OkHttpClientProvider
 import com.solevup.mobile.chatimage.ChatImagePackage
+import com.solevup.mobile.notesmirror.NotesMirrorPackage
 import com.solevup.mobile.fairyfs.FairyFsPackage
 import com.solevup.mobile.net.AppProxy
 import com.solevup.mobile.net.NetworkPackage
@@ -19,6 +20,7 @@ import com.solevup.mobile.syncserver.SyncServerPackage
 import com.solevup.mobile.omni.OmniPackage
 import com.solevup.mobile.updater.UpdaterPackage
 import com.solevup.mobile.voice.VoicePackage
+import com.solevup.mobile.watch.WatchPackage
 
 class MainApplication : Application(), ReactApplication {
 
@@ -36,7 +38,9 @@ class MainApplication : Application(), ReactApplication {
           add(VoicePackage())
           add(FairyFsPackage())
           add(ChatImagePackage())
+          add(NotesMirrorPackage())
           add(NetworkPackage())
+          add(WatchPackage())
         },
     )
   }

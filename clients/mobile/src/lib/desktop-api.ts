@@ -112,6 +112,15 @@ async function resolveDesktopLink(): Promise<{ base: string; token: string }> {
   throw new DesktopUnreachableError(`桌面端不可达（${links.map((l) => l.alias).join('、')}）`)
 }
 
+/**
+ * 带令牌直接取桌面端某个地址（图片这类交给原生组件自己去拉的资源）：返回绝对地址 + 认证头。
+ * 连不上照样抛 DesktopUnreachableError。
+ */
+export async function desktopAuthedSource(path: string): Promise<{ uri: string; headers: Record<string, string> }> {
+  const { base, token } = await resolveDesktopLink()
+  return { uri: `${base}${path}`, headers: { Authorization: `Bearer ${token}` } }
+}
+
 // ── 通用调用 ──
 
 export type DesktopMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
@@ -179,12 +188,13 @@ export async function fetchContextFeed(): Promise<ContextFeedItem[]> {
   return requestData('GET', '/api/context/feed', undefined, '查询语境流失败')
 }
 
-export async function addContextCard(text: string, sourceLabel?: string, createdAt?: string, sourceCardId?: string): Promise<string> {
+export async function addContextCard(text: string, sourceLabel?: string, createdAt?: string, sourceCardId?: string, quote?: string): Promise<string> {
   return requestData('POST', '/api/context/cards', {
     text,
     source_label: sourceLabel ?? null,
     source_card_id: sourceCardId ?? null,
     created_at: createdAt ?? null,
+    quote: quote ?? null,
   }, '添加语境卡失败')
 }
 
@@ -394,3 +404,5 @@ export async function fetchClusterNames(): Promise<ClusterNameRecord[]> {
 export async function saveClusterName(memberHash: string, name: string): Promise<void> {
   return requestVoid('POST', '/api/anchors/cluster-names', { member_hash: memberHash, name }, '保存簇名失败')
 }
+
+// 协议志（协议、章程、监督规则、预设、这一局）的接口在 lib/protocol/

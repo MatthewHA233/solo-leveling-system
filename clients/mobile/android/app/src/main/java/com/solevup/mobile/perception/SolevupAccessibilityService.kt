@@ -14,6 +14,7 @@ import android.text.TextUtils
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.solevup.mobile.watch.WatchEnforcer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -33,6 +34,9 @@ import java.util.concurrent.atomic.AtomicLong
  * - window_title 从 [AccessibilityEvent.getText] 列表拼接，不读控件树，侵入最小
  *
  * 启用方式：用户去 设置 → 辅助功能 → 已下载的应用 → Solevup · 活动感知 → 启用。
+ *
+ * 手机执行监督规则（watch/WatchEnforcer）也挂在这个服务上：窗口一换就转给它判断要不要拦，
+ * 一个开关管两样，免得主人开两次无障碍。它出错只记日志，不影响感知。
  */
 class SolevupAccessibilityService : AccessibilityService() {
 
@@ -83,6 +87,12 @@ class SolevupAccessibilityService : AccessibilityService() {
     override fun run() {
       if (!pollingActive.get()) return
       val pkg = pollingForPkg ?: return
+      // 主人在感知层里关掉了抓取：停轮询
+      if (!db.torrentCaptureEnabled()) {
+        pollingActive.set(false)
+        pollingForPkg = null
+        return
+      }
       // 检查 rootInActiveWindow 是否还是目标 app（用户切走了就停）
       val root = try { rootInActiveWindow } catch (_: Throwable) { null }
       val rootPkg = root?.packageName?.toString()
@@ -149,17 +159,22 @@ class SolevupAccessibilityService : AccessibilityService() {
     val e = event ?: return
     // 诊断：洪流域白名单 app（B 站 / 微信 …）a11y event 全打，看切窗时具体触发什么类型
     val pkg = e.packageName?.toString() ?: ""
-    if (pkg in TORRENT_PACKAGES) {
+    // 洪流域抓取默认关（感知层里开）；关着时白名单 app 也当普通 app 处理
+    val torrentPkg = pkg in TORRENT_PACKAGES && db.torrentCaptureEnabled()
+    if (torrentPkg) {
       val typeStr = AccessibilityEvent.eventTypeToString(e.eventType)
       val cdSrc = try { e.source?.contentDescription?.toString().orEmpty() } catch (_: Throwable) { "" }
       Log.i(TAG, "evt=$typeStr cls=${e.className} cd='${cdSrc.take(60)}'")
     }
     when (e.eventType) {
       AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+        if (pkg.isNotEmpty()) {
+          try { WatchEnforcer.onWindowChanged(pkg) } catch (t: Throwable) { Log.w(TAG, "watch enforcer failed", t) }
+        }
         handleWindowState(e)
         maybeSampleTorrent(e, throttle = false)
         // 进入 / 切换到白名单 app → 启 1Hz 轮询；离开 → 停
-        if (pkg in TORRENT_PACKAGES) {
+        if (torrentPkg) {
           startTorrentPolling(pkg)
         } else {
           stopTorrentPolling()
@@ -178,6 +193,7 @@ class SolevupAccessibilityService : AccessibilityService() {
   private fun maybeSampleTorrent(e: AccessibilityEvent, throttle: Boolean) {
     val pkg = e.packageName?.toString() ?: return
     if (pkg !in TORRENT_PACKAGES) return
+    if (!db.torrentCaptureEnabled()) return
     val now = System.currentTimeMillis()
     if (throttle && now - lastTorrentSampleTs < TORRENT_THROTTLE_MS) return
     lastTorrentSampleTs = now
@@ -248,7 +264,7 @@ class SolevupAccessibilityService : AccessibilityService() {
     // 点击 = "用户主动选择"：抓 source view 的 contentDescription
     // 配合 TORRENT_PACKAGES 白名单。B 站 feed 卡片的 contentDescription
     // 就是聚合行 "视频,标题,UP主xxx,..." → 能精确还原"X 时间点了 Y 视频"
-    if (pkg !in TORRENT_PACKAGES) return
+    if (pkg !in TORRENT_PACKAGES || !db.torrentCaptureEnabled()) return
     val now = System.currentTimeMillis()
     val source = try { e.source } catch (_: Throwable) { null }
     val cd = source?.contentDescription?.toString()?.trim().orEmpty()
@@ -333,6 +349,7 @@ class SolevupAccessibilityService : AccessibilityService() {
     super.onServiceConnected()
     Log.i(TAG, "SolevupAccessibilityService connected")
     instanceRunning = true
+    try { WatchEnforcer.attach(this) } catch (t: Throwable) { Log.w(TAG, "watch enforcer attach failed", t) }
     if (!powerReceiverRegistered) {
       val filter = IntentFilter().apply {
         addAction(Intent.ACTION_SCREEN_OFF)
@@ -365,6 +382,7 @@ class SolevupAccessibilityService : AccessibilityService() {
 
   override fun onDestroy() {
     instanceRunning = false
+    try { WatchEnforcer.detach() } catch (_: Throwable) {}
     stopTorrentPolling()
     if (powerReceiverRegistered) {
       try { unregisterReceiver(powerReceiver) } catch (_: Throwable) {}

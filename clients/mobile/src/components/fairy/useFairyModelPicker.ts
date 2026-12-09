@@ -5,6 +5,8 @@
 //   · 桌面端 Promise.all 一个失败全丢；手机端额度要联网，各查各的，额度失败不影响显示绑定的模型
 //   · 手机端没有 model-free-quota-updated 事件的来源（额度刷新在模型中心里做），改成打开选择器时刷新
 //   · 下拉选项本身在 QuickModelSheet（按 modelsForFeature 过滤）；这里只算当前选中的那一项给 chip 显示
+//   · 桌面端听 model-catalog-updated（models.dev 拉完）；手机端订阅 registry 的模型表重载，
+//     models.dev 拉完和同步导入了新模型表都会走到
 // ══════════════════════════════════════════════
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -16,7 +18,7 @@ import {
   type ModelFreeQuota,
 } from '../../lib/models/model-audit'
 import { modelSelectOption } from '../../lib/models/model-display'
-import { ensureModelCatalog, hasAllModalities, listCachedModels, type ModelDef } from '../../lib/models/registry'
+import { ensureModelCatalog, hasAllModalities, listCachedModels, subscribeModelCatalog, type ModelDef } from '../../lib/models/registry'
 
 export type FairyChatFeature = 'fairy_chat' | 'fairy_omni_chat'
 
@@ -64,6 +66,9 @@ export function useFairyModelPicker(aiMode: 'regular' | 'omni'): FairyModelPicke
     }).catch(() => {})
     return () => { cancelled = true }
   }, [])
+
+  // 启动时从 models.dev 拉来的模型（Claude、Gemini）比这里第一次读库晚：拉完重读一遍，chip 上才有名字
+  useEffect(() => subscribeModelCatalog(setModels), [])
 
   // 别处（模型中心）改了绑定：这里跟着变
   useEffect(() => subscribeFeatureBindingUpdated(({ feature, modelId }) => {

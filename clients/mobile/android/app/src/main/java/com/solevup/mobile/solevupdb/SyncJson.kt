@@ -299,6 +299,7 @@ object SyncJson {
     put("model_registry", r.modelRegistry)
     put("settings", r.settings)
     put("chat_images", r.chatImages)
+    put("chat_audio", r.chatAudio) // 这一轮拉到的聊天录音文件，desktop SyncImportResult.chat_audio
     put("plan_islands", r.planIslands)
     put("plan_island_checks", r.planIslandChecks)
     put("skipped", r.skipped)
@@ -319,6 +320,7 @@ object SyncJson {
     modelRegistry = o.optInt("model_registry"),
     settings = o.optInt("settings"),
     chatImages = o.optInt("chat_images"),
+    chatAudio = o.optInt("chat_audio"), // 旧版对端不带，按 0
     planIslands = o.optInt("plan_islands"),
     planIslandChecks = o.optInt("plan_island_checks"),
     skipped = o.optInt("skipped"),
