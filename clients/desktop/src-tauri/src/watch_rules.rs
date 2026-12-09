@@ -7,7 +7,9 @@
 //         + 用哪个预设（preset_id）+ 锁屏时用哪个白名单预设（allow_preset_id）。
 //   协议的条文去调用监督规则（protocol_charter.rs 的 rule_ids），规则再调用预设。
 //   这里只管存；规则到点自己执行在 watch_schedule.rs（每隔一会儿算出此刻该管什么，开一局锁名单）。
-//   只在这台电脑上，不进同步（条目里的应用名是这台电脑的 exe）。
+//   只在这台电脑上，不进同步。应用条目分平台（platform：windows / mac / android，不写 = windows，和浮岛的锁同一套）：
+//   电脑只执行自己平台的应用（watch_schedule.rs），手机经局域网读同一份单子、只执行 android 的应用
+//   （clients/mobile/android/.../watch/）。label = 显示用的名字（安卓包名不好认），不参与匹配。网站、分类不分平台。
 //   端点（挂在 protocols_api.rs）：
 //     GET/POST /api/watch-presets，PATCH/DELETE /api/watch-presets/{id}，POST /api/watch-presets/{id}/clone
 //     GET/POST /api/watch-rules，  PATCH/DELETE /api/watch-rules/{id}，  POST /api/watch-rules/{id}/clone
@@ -23,6 +25,7 @@ use crate::db::Database;
 use crate::protocol::fmt_time;
 
 const NAME_MAX_CHARS: usize = 40;
+const LABEL_MAX_CHARS: usize = 60;
 const TARGET_MAX_CHARS: usize = 300;
 const INTENT_MAX_CHARS: usize = 200;
 const MAX_ENTRIES: usize = 300;
@@ -33,6 +36,8 @@ const COPY_SUFFIX: &str = " 副本";
 
 const MODES: [&str; 2] = ["block", "allow"];
 const ENTRY_KINDS: [&str; 3] = ["app", "site", "tag"];
+const PLATFORMS: [&str; 3] = ["windows", "mac", "android"];
+const PLATFORM_DEFAULT: &str = "windows";
 const STRENGTHS: [&str; 3] = ["light", "normal", "lock"];
 const STRENGTH_LOCK: &str = "lock";
 
@@ -71,14 +76,27 @@ pub struct EntryLimits {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PresetEntry {
-    /// app 应用（exe 名）/ site 网站（域名）/ tag 应用分类（活动标签 id）
+    /// app 应用（exe 名，安卓是包名）/ site 网站（域名）/ tag 应用分类（活动标签 id）
     pub kind: String,
     pub target: String,
+    /// 应用条目是哪个平台的：windows / mac / android；None = windows（老数据）。网站、分类没有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    /// 显示用的名字；None = 显示 target
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     #[serde(default)]
     pub limits: EntryLimits,
     /// 硬：这一项不许开小道（Fairy 也不能放）。默认是可以商量的
     #[serde(default)]
     pub hard: bool,
+}
+
+impl PresetEntry {
+    /// 应用条目的平台（老数据没写 = windows）
+    pub fn platform(&self) -> &str {
+        self.platform.as_deref().unwrap_or(PLATFORM_DEFAULT)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -261,8 +279,15 @@ fn clean_entries(list: Vec<PresetEntry>) -> Result<Vec<PresetEntry>, String> {
         if kind == "tag" && target.parse::<i64>().is_err() {
             return Err("应用分类要用活动标签的 id".into());
         }
-        if seen.insert((kind.clone(), target.to_lowercase())) {
-            out.push(PresetEntry { kind, target: target.to_string(), limits: clean_limits(e.limits)?, hard: e.hard });
+        // windows 存成不写，和老数据一样
+        let platform = match (kind.as_str(), e.platform.as_deref().map(str::trim).filter(|p| !p.is_empty())) {
+            ("app", Some(p)) if p != PLATFORM_DEFAULT => Some(one_of(p, &PLATFORMS, "平台")?),
+            _ => None,
+        };
+        let label = e.label.as_deref().map(str::trim).filter(|l| !l.is_empty() && *l != target).map(|l| l.chars().take(LABEL_MAX_CHARS).collect::<String>());
+        let platform_key = platform.clone().unwrap_or_default();
+        if seen.insert((kind.clone(), platform_key, target.to_lowercase())) {
+            out.push(PresetEntry { kind, target: target.to_string(), platform, label, limits: clean_limits(e.limits)?, hard: e.hard });
         }
     }
     Ok(out)
@@ -643,7 +668,7 @@ mod tests {
     use super::*;
 
     fn entry(kind: &str, target: &str) -> PresetEntry {
-        PresetEntry { kind: kind.into(), target: target.into(), limits: EntryLimits::default(), hard: false }
+        PresetEntry { kind: kind.into(), target: target.into(), platform: None, label: None, limits: EntryLimits::default(), hard: false }
     }
 
     #[test]
@@ -652,6 +677,27 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert!(clean_entries(vec![entry("device", "x")]).is_err());
         assert!(clean_entries(vec![entry("tag", "娱乐")]).is_err(), "分类要用标签 id");
+    }
+
+    #[test]
+    fn entries_keep_platform_and_label() {
+        let mut phone = entry("app", "com.example.video");
+        phone.platform = Some("android".into());
+        phone.label = Some(" 视频 ".into());
+        let mut win = entry("app", "Game.exe");
+        win.platform = Some("windows".into());
+        let out = clean_entries(vec![phone.clone(), phone, win, entry("app", "game.exe"), entry("app", "com.example.video")]).unwrap();
+        assert_eq!(out.len(), 3, "同名不同平台算两项，windows 和不写是一回事");
+        assert_eq!(out[0].platform.as_deref(), Some("android"));
+        assert_eq!(out[0].label.as_deref(), Some("视频"));
+        assert_eq!(out[1].platform, None);
+        assert_eq!(out[2].platform(), "windows");
+        let mut site = entry("site", "example.com");
+        site.platform = Some("android".into());
+        assert_eq!(clean_entries(vec![site]).unwrap()[0].platform, None, "网站不分平台");
+        let mut bad = entry("app", "x");
+        bad.platform = Some("linux".into());
+        assert!(clean_entries(vec![bad]).is_err());
     }
 
     #[test]

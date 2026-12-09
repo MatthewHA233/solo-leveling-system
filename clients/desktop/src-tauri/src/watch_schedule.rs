@@ -18,6 +18,7 @@
 //       AI 管控定了「最长几分钟」的，当天用满了就不再交给 AI，直接拦。
 //     · 同一样东西几条规则说法不一样时，黑名单取严（有一条说直接拦，就不交给 AI）。
 //     · 应用分类按活动标签展开成挂了这个标签的应用（app_tag_links），只认标签本身，不带它的下级；计时按整个分类合起来算。
+//     · 应用条目只认这台电脑平台的（watch_rules.rs PresetEntry.platform）；安卓的由手机自己执行，这里跳过。
 // ══════════════════════════════════════════════
 
 use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate, NaiveDateTime, NaiveTime};
@@ -44,6 +45,8 @@ const MODE_ALLOW: &str = "allow";
 const KIND_APP: &str = "app";
 const KIND_SITE: &str = "site";
 const KIND_TAG: &str = "tag";
+/// 这台电脑执行哪个平台的应用条目
+const LOCAL_PLATFORM: &str = if cfg!(target_os = "macos") { "mac" } else { "windows" };
 
 /// 这一天算不算数。几样循环是「或」的关系；一样都没选 = 每天
 fn day_counts(recur: &RuleRecur, day: NaiveDate, anchor: NaiveDate) -> bool {
@@ -113,6 +116,7 @@ struct Expanded {
 
 fn expand(conn: &Connection, e: &PresetEntry) -> Option<Expanded> {
     match e.kind.as_str() {
+        KIND_APP if e.platform() != LOCAL_PLATFORM => None,
         KIND_APP => Some(Expanded {
             key: format!("app:{}", e.target.to_lowercase()),
             label: e.target.clone(),

@@ -3,6 +3,7 @@
 //   挑选面板：从应用分类和最近用过的应用里勾，不用打字；要加没出现过的应用或网站，在搜索框里写出来再点那一行。
 //   应用分类 = 协议志「应用」页里给应用挂的活动标签，管的是挂了它的那几个应用；没有应用挂上的标签不列（放进来什么也管不到）。
 //   一样限制都不定：黑名单里就是禁止，白名单里就是随便用。
+//   安卓的应用（platform = android，手机上加的）也摆在这里，标「安」，电脑不执行它们，只原样留着。
 
 import { useEffect, useMemo, useState } from 'react'
 import { Check, Plus, X } from 'lucide-react'
@@ -10,7 +11,8 @@ import type { ActivityPalette } from '../../../types'
 import { fetchAppUsage, type AppUsage } from '../../../lib/protocol-api'
 import { fetchAppTags } from '../../../lib/app-tags-api'
 import {
-  hasLimits, limitsText, NO_LIMITS, type EntryKind, type EntryLimits, type PresetEntry, type PresetMode,
+  entryName, hasLimits, limitsText, NO_LIMITS,
+  type EntryKind, type EntryLimits, type EntryPlatform, type PresetEntry, type PresetMode,
 } from '../../../lib/watch-rules-api'
 import LimitsForm from './LimitsForm'
 import AppIcon from '../../AppIcon'
@@ -20,8 +22,9 @@ const APPS_SHOWN = 30
 const SECONDS_PER_MINUTE = 60
 const MINUTES_PER_HOUR = 60
 
-const entryKey = (kind: EntryKind, target: string) => `${kind}:${target.toLowerCase()}`
-const keyOf = (e: PresetEntry) => entryKey(e.kind, e.target)
+const entryKey = (kind: EntryKind, target: string, platform: EntryPlatform | null = null) =>
+  `${kind}:${kind === 'app' && platform && platform !== 'windows' ? `${platform}:` : ''}${target.toLowerCase()}`
+const keyOf = (e: PresetEntry) => entryKey(e.kind, e.target, e.platform)
 
 function usageText(seconds: number): string {
   const minutes = Math.round(seconds / SECONDS_PER_MINUTE)
@@ -50,8 +53,9 @@ const KIND_MARK: Readonly<Record<EntryKind, string>> = { tag: '类', app: '应',
 
 const MARK_SIZE = 24
 
-/** 条目前面的标记：应用用它自己的图标，取不到、或是分类和网站，用写着字的小牌 */
-function Mark({ kind, target }: { kind: EntryKind; target: string }) {
+/** 条目前面的标记：应用用它自己的图标，取不到、或是分类和网站，用写着字的小牌；安卓的应用写「安」 */
+function Mark({ kind, target, platform = null }: { kind: EntryKind; target: string; platform?: EntryPlatform | null }) {
+  if (kind === 'app' && platform === 'android') return <span className="wr-mark" data-kind={kind}>安</span>
   const plate = <span className="wr-mark" data-kind={kind}>{KIND_MARK[kind]}</span>
   return kind === 'app' ? <AppIcon app={target} size={MARK_SIZE} fallback={plate} className="wr-mark-icon" /> : plate
 }
@@ -86,11 +90,13 @@ export default function EntryBoard({ entries, mode, palette, onChange }: {
 
   const taken = useMemo(() => new Set(entries.map(keyOf)), [entries])
   const tagName = (id: string) => palette.tags.find((t) => String(t.id) === id)?.fullPath ?? `标签 ${id}（已经没有了）`
-  const label = (e: PresetEntry) => (e.kind === 'tag' ? tagName(e.target) : e.target)
+  const label = (e: PresetEntry) => (e.kind === 'tag' ? tagName(e.target) : entryName(e))
 
-  const toggle = (kind: EntryKind, target: string) => {
-    const key = entryKey(kind, target)
-    onChange(taken.has(key) ? entries.filter((e) => keyOf(e) !== key) : [...entries, { kind, target, limits: NO_LIMITS, hard: false }])
+  const toggle = (kind: EntryKind, target: string, platform: EntryPlatform | null = null) => {
+    const key = entryKey(kind, target, platform)
+    onChange(taken.has(key)
+      ? entries.filter((e) => keyOf(e) !== key)
+      : [...entries, { kind, target, platform, label: null, limits: NO_LIMITS, hard: false }])
   }
   const setLimits = (e: PresetEntry, limits: EntryLimits) =>
     onChange(entries.map((x) => (keyOf(x) === keyOf(e) ? { ...x, limits } : x)))
@@ -119,13 +125,13 @@ export default function EntryBoard({ entries, mode, palette, onChange }: {
           return (
             <div key={key} className="wr-tile" data-open={openKey === key ? '1' : undefined}>
               <button type="button" className="wr-tile-main" onClick={() => setOpenKey(openKey === key ? null : key)} aria-expanded={openKey === key}>
-                <Mark kind={e.kind} target={e.target} />
+                <Mark kind={e.kind} target={e.target} platform={e.platform} />
                 <span className="wr-tile-body">
                   <span className="wr-tile-name">{label(e)}</span>
                   <span className="wr-tile-limit" data-set={hasLimits(e.limits) ? '1' : undefined}>{limitsText(e.limits, mode)}{e.hard ? ' · 不许开小道' : ''}</span>
                 </span>
               </button>
-              <button type="button" className="pl-chip-btn" aria-label={`去掉 ${label(e)}`} onClick={() => toggle(e.kind, e.target)}><X size={11} /></button>
+              <button type="button" className="pl-chip-btn" aria-label={`去掉 ${label(e)}`} onClick={() => toggle(e.kind, e.target, e.platform)}><X size={11} /></button>
             </div>
           )
         })}
@@ -140,7 +146,7 @@ export default function EntryBoard({ entries, mode, palette, onChange }: {
           <LimitsForm
             key={keyOf(opened)}
             limits={opened.limits}
-            app={opened.kind === 'app' ? opened.target : undefined}
+            app={opened.kind === 'app' && opened.platform !== 'android' ? opened.target : undefined}
             onChange={(limits) => setLimits(opened, limits)}
           />
           {mode === 'block' && (

@@ -43,7 +43,7 @@ function todayLine(view: CharterView, now: Date): { line: Line; counts: boolean 
     return { line: { label: '今天', text: `不在循环里（${recurText(charter.recur)}），今天不算数`, tone: 'warn' }, counts: false }
   }
   const until = view.endsOn ? `，到 ${view.endsOn}` : ''
-  return { line: { label: '今天', text: `算数（${recurText(charter.recur)}${until}）`, tone: 'ok' }, counts: true }
+  return { line: { label: '今天', text: `算数 · ${recurText(charter.recur)}${until}`, tone: 'ok' }, counts: true }
 }
 
 function deviceLines(view: CharterView, rules: readonly WatchRule[], counts: boolean, now: Date): Line[] {

@@ -3,6 +3,8 @@
 //   两张全局的单子，不属于任何一份协议。协议的条文调用监督规则，规则调用预设。设计见 docs/协议志梳理/02、03、10。
 //   预设：一套黑名单或白名单，条目是应用 / 网站 / 应用分类，每项可以带限制。
 //   监督规则：名字 + 开关 + 时段 + 循环 + 监控强度 + 用哪个预设。
+//   应用条目分平台（platform：windows / mac / android，不写 = windows），和浮岛的锁同一套：电脑只执行自己平台的，
+//   安卓的由手机执行（手机经局域网读写同一份单子）。label = 显示用的名字（安卓包名不好认）。
 // ══════════════════════════════════════════════
 
 import { API_BASE } from './local-api'
@@ -10,10 +12,12 @@ import { API_BASE } from './local-api'
 export type PresetMode = 'block' | 'allow'
 export type EntryKind = 'app' | 'site' | 'tag'
 export type WatchStrength = 'light' | 'normal' | 'lock'
+export type EntryPlatform = 'windows' | 'mac' | 'android'
 
 export const PRESET_MODES: readonly PresetMode[] = ['block', 'allow']
 export const ENTRY_KINDS: readonly EntryKind[] = ['app', 'site', 'tag']
 export const WATCH_STRENGTHS: readonly WatchStrength[] = ['light', 'normal', 'lock']
+export const ENTRY_PLATFORMS: readonly EntryPlatform[] = ['windows', 'mac', 'android']
 
 export const MODE_META: Readonly<Record<PresetMode, { label: string; desc: string }>> = {
   block: { label: '黑名单', desc: '只管名单里的，别的不管' },
@@ -50,8 +54,12 @@ export interface EntryLimits {
 
 export interface PresetEntry {
   readonly kind: EntryKind
-  /** 应用 = exe 名 / 网站 = 域名 / 分类 = 活动标签 id（字符串） */
+  /** 应用 = exe 名（安卓是包名）/ 网站 = 域名 / 分类 = 活动标签 id（字符串） */
   readonly target: string
+  /** 只有应用条目有；null = windows（老数据） */
+  readonly platform: EntryPlatform | null
+  /** 显示用的名字；null = 显示 target */
+  readonly label: string | null
   readonly limits: EntryLimits
   /** 硬：这一项不许开小道（Fairy 也不能放）。默认可以商量 */
   readonly hard: boolean
@@ -142,6 +150,8 @@ interface RawLimits {
 interface RawEntry {
   kind: string
   target: string
+  platform?: string | null
+  label?: string | null
   limits?: RawLimits
   hard?: boolean
 }
@@ -195,12 +205,27 @@ function limitsBody(l: EntryLimits): RawLimits {
   }
 }
 
+function entryBody(e: PresetEntry): RawEntry {
+  return {
+    kind: e.kind,
+    target: e.target,
+    platform: e.kind === 'app' && e.platform && e.platform !== 'windows' ? e.platform : undefined,
+    label: e.label ?? undefined,
+    limits: limitsBody(e.limits),
+    hard: e.hard,
+  }
+}
+
 function mapPreset(r: RawPreset): WatchPreset {
   return {
     id: r.id,
     name: r.name,
     mode: pick(r.mode, PRESET_MODES, 'block'),
-    entries: r.entries.map((e) => ({ kind: pick(e.kind, ENTRY_KINDS, 'app'), target: e.target, limits: mapLimits(e.limits), hard: e.hard === true })),
+    entries: r.entries.map((e) => {
+      const kind = pick(e.kind, ENTRY_KINDS, 'app')
+      const platform = kind === 'app' && e.platform ? pick(e.platform, ENTRY_PLATFORMS, 'windows') : null
+      return { kind, target: e.target, platform, label: e.label ?? null, limits: mapLimits(e.limits), hard: e.hard === true }
+    }),
     usedBy: r.used_by,
     updatedAt: r.updated_at,
   }
@@ -266,7 +291,7 @@ export function updatePreset(id: string, patch: PresetPatch): Promise<WatchPrese
   const body = {
     name: patch.name,
     mode: patch.mode,
-    entries: patch.entries?.map((e) => ({ kind: e.kind, target: e.target, limits: limitsBody(e.limits), hard: e.hard })),
+    entries: patch.entries?.map(entryBody),
   }
   return changed(call<RawPreset>(presetPath(id), jsonInit('PATCH', body)).then(mapPreset))
 }
@@ -367,4 +392,14 @@ export function limitsText(l: EntryLimits, mode: PresetMode): string {
 
 export function hasLimits(l: EntryLimits): boolean {
   return l.smart !== null || l.streakUseMin !== null || l.sessionTimes !== null || l.dayMinutes !== null || l.dayTimes !== null
+}
+
+/** 一项显示成什么：有 label 用 label，否则用 target */
+export function entryName(e: Pick<PresetEntry, 'target' | 'label'>): string {
+  return e.label?.trim() || e.target
+}
+
+/** 这一项是不是给这个平台的应用（网站、分类不分平台，返回 false） */
+export function isAppFor(e: Pick<PresetEntry, 'kind' | 'platform'>, platform: EntryPlatform): boolean {
+  return e.kind === 'app' && (e.platform ?? 'windows') === platform
 }
