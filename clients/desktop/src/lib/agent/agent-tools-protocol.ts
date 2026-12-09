@@ -2,7 +2,10 @@
 // Fairy 的协议工具：看主人立了哪些协议、每份的章程；照主人说的立协议、改章程。
 //   章程 = 来路（关联的锚点句）+ 条文 + 期限 + 循环（lib/protocol-charter-api.ts，设计见 docs/协议志梳理/05）。
 //   立协议要主人开口；磨合期（写下条文起 3 天）过了以后改条文 / 期限 / 循环要带理由。
-//   电子设备监督的条文调用全局的监督规则（lib/watch-rules-api.ts）：这里能看有哪些规则、让条文调用，规则本身由主人在「监督规则」页里定。
+//   电子设备监督的条文调用全局的监督规则（lib/watch-rules-api.ts）：这里能看有哪些规则、让条文调用，
+//   也能照主人说的建规则、改规则（SaveWatchRule）和改名单（SaveWatchPreset）。
+//   规则和预设后端不记谁改的、不分磨合期，所以把关放在这里：被过了磨合期的协议调用着的规则 / 预设，改它要带理由，
+//   和改条文同一个标准。建规则、建预设和立协议一样要主人开口。
 //   只有桌面端有。
 // ══════════════════════════════════════════════
 
@@ -13,7 +16,9 @@ import {
   type Charter, type CharterClause, type CharterRecur, type CharterSource, type CharterTerm, type ClauseTool,
 } from '../protocol-charter-api'
 import {
-  fetchPresets, fetchRules, MODE_META, rangeText, ruleRecurText, STRENGTH_META, type WatchRule,
+  createPreset, createRule, ENTRY_PLATFORMS, entryName, fetchPresets, fetchRules, hasLimits, limitsText, MODE_META, NO_LIMITS,
+  parseClock, PRESET_MODES, rangeText, ruleRecurText, STRENGTH_META, updatePreset, updateRule, WATCH_STRENGTHS,
+  type PresetEntry, type RulePatch, type WatchPreset, type WatchRule,
 } from '../watch-rules-api'
 import type { ToolDefinition } from '../llm/types'
 
@@ -54,6 +59,55 @@ function findProtocol(list: readonly LockProtocol[], key: string): LockProtocol 
 
 const ruleNameMap = (rules: readonly WatchRule[]) => new Map(rules.map((r) => [r.id, r.name]))
 
+/** 按 id 或名字找规则 / 预设：名字要对上唯一一个 */
+function findNamed<T extends { readonly id: string; readonly name: string }>(list: readonly T[], key: string, what: string): T | string {
+  const byId = list.find((item) => item.id === key)
+  if (byId) return byId
+  const q = key.toLowerCase()
+  const hits = list.filter((item) => item.name.toLowerCase() === q)
+  if (hits.length === 1) return hits[0]
+  if (hits.length > 1) return `有 ${hits.length} 个${what}都叫「${key}」，用 id 指明`
+  return `没有叫「${key}」的${what}`
+}
+
+const ENTRY_LIST_MAX = 30
+
+function entryText(e: PresetEntry, mode: WatchPreset['mode']): string {
+  const name = e.kind === 'tag' ? `分类 #${e.target}` : entryName(e)
+  const platform = e.kind === 'app' && e.platform && e.platform !== 'windows' ? `（${e.platform}）` : ''
+  const limits = hasLimits(e.limits) ? `：${limitsText(e.limits, mode)}` : ''
+  return `${name}${platform}${e.hard ? '〔硬〕' : ''}${limits}`
+}
+
+function presetLine(p: WatchPreset): string {
+  const shown = p.entries.slice(0, ENTRY_LIST_MAX).map((e) => entryText(e, p.mode))
+  const more = p.entries.length > ENTRY_LIST_MAX ? ` 等 ${p.entries.length} 项` : ''
+  const body = shown.length > 0 ? `：${shown.join('、')}${more}` : '：还是空的'
+  return `- ${p.name}（id ${p.id}）〔${MODE_META[p.mode].label}〕${body}${p.usedBy.length > 0 ? `；被规则使用：${p.usedBy.join('、')}` : ''}`
+}
+
+function ruleLine(r: WatchRule, presets: readonly WatchPreset[]): string {
+  const presetName = (id: string | null) => (id ? presets.find((p) => p.id === id)?.name : undefined)
+  const block = presetName(r.presetId)
+  const allow = presetName(r.allowPresetId)
+  const uses = [block && `用预设「${block}」`, allow && `锁屏时白名单「${allow}」`].filter(Boolean).join('，')
+  return `- ${r.name}（id ${r.id}）〔${r.enabled ? '开着' : '关着'}〕${rangeText(r)}，${ruleRecurText(r.recur)}，` +
+    `${STRENGTH_META[r.strength].label}${uses ? `，${uses}` : '，还没选预设'}` +
+    `${r.usedBy.length > 0 ? `；被协议调用：${r.usedBy.join('、')}` : '；还没有协议调用（不会执行）'}`
+}
+
+/** 这些协议里已经过了磨合期的：它们调用着的规则 / 预设，改起来要带理由 */
+async function settledProtocols(names: readonly string[]): Promise<string[]> {
+  if (names.length === 0) return []
+  const hits = (await fetchProtocols()).filter((p) => names.includes(p.name))
+  const views = await Promise.all(hits.map((p) => fetchCharter(p.id)))
+  return hits.filter((_, i) => views[i].since !== null && !views[i].open).map((p) => p.name)
+}
+
+function settledRefusal(what: string, protocols: readonly string[]): string {
+  return `${what}被过了磨合期的协议「${protocols.join('、')}」调用着：改它要主人说得出理由、你也觉得有道理，并把理由写进 reason；你觉得没道理就不改，直说为什么`
+}
+
 // ── GetWatchRules ──
 
 const getWatchRules: ProtocolTool = {
@@ -63,27 +117,258 @@ const getWatchRules: ProtocolTool = {
       name: 'GetWatchRules',
       description:
         '看主人定了哪些监督规则和预设。监督规则是全局的，不属于哪一份协议：一条规则管一件事（比如「早睡早起」），有时段、哪些天、监控强度，用一个预设（一套黑名单或白名单）决定管哪些应用和网站。' +
-        '协议里「电子设备监督」的条文靠调用这些规则来执行。要让条文调用规则、或者主人问起现在有哪些规则时先看一眼。规则和预设由主人在协议志的「监督规则」页里新建和改，你不能改。',
+        '协议里「电子设备监督」的条文靠调用这些规则来执行；规则开着、又有今天生效的协议调用它，到了时段电脑才会拦。' +
+        '要让条文调用规则、要建或改规则和预设、或者主人问起现在有哪些规则时先看一眼。',
       parameters: { type: 'object', properties: {}, required: [] },
     },
   },
   async execute() {
     const [rules, presets] = await Promise.all([fetchRules(), fetchPresets()])
-    if (rules.length === 0 && presets.length === 0) return '主人还没有定任何监督规则和预设（在协议志的「监督规则」页里新建）'
-    const presetName = new Map(presets.map((p) => [p.id, p.name]))
+    if (rules.length === 0 && presets.length === 0) return '主人还没有定任何监督规则和预设'
     const lines: string[] = ['监督规则：']
     if (rules.length === 0) lines.push('  （还没有）')
-    for (const r of rules) {
-      const uses = [r.presetId, r.allowPresetId].map((id) => (id ? presetName.get(id) : undefined)).filter(Boolean).join('、')
-      lines.push(
-        `  - ${r.name}〔${r.enabled ? '开着' : '关着'}〕${rangeText(r)}，${ruleRecurText(r.recur)}，${STRENGTH_META[r.strength].label}` +
-        `${uses ? `，用预设「${uses}」` : '，还没选预设'}${r.usedBy.length > 0 ? `；被协议调用：${r.usedBy.join('、')}` : ''}`,
-      )
-    }
+    for (const r of rules) lines.push(`  ${ruleLine(r, presets)}`)
     lines.push('预设：')
     if (presets.length === 0) lines.push('  （还没有）')
-    for (const p of presets) lines.push(`  - ${p.name}〔${MODE_META[p.mode].label}〕${p.entries.length} 项`)
+    for (const p of presets) lines.push(`  ${presetLine(p)}`)
     return lines.join('\n')
+  },
+}
+
+// ── SaveWatchPreset ──
+
+/** 网站只留域名：去掉协议头、路径和端口 */
+function cleanSite(raw: string): string {
+  return raw.trim().toLowerCase().replace(/^[a-z]+:\/\//, '').split(/[/?#]/)[0].split(':')[0].replace(/^www\./, '')
+}
+
+const entryKey = (e: Pick<PresetEntry, 'kind' | 'platform' | 'target'>) =>
+  `${e.kind}|${e.kind === 'app' ? e.platform ?? 'windows' : ''}|${e.target.toLowerCase()}`
+
+function resolveAdds(raw: unknown): PresetEntry[] | string {
+  if (!Array.isArray(raw)) return 'add 要是一个数组'
+  const out: PresetEntry[] = []
+  for (const entry of raw) {
+    const item = asObject(entry)
+    const kind = text(item.kind)
+    if (kind !== 'app' && kind !== 'site') return 'add 的每一项 kind 只能是 app 或 site'
+    const target = kind === 'site' ? cleanSite(text(item.target)) : text(item.target)
+    if (!target) return 'add 的每一项都要有 target（应用写 exe 名，安卓写包名；网站写域名）'
+    let platform: PresetEntry['platform'] = null
+    if (kind === 'app') {
+      const p = text(item.platform) || 'windows'
+      const found = ENTRY_PLATFORMS.find((x) => x === p)
+      if (!found) return `platform 只能是 ${ENTRY_PLATFORMS.join(' / ')}`
+      platform = found
+    }
+    out.push({ kind, target, platform, label: text(item.label) || null, limits: NO_LIMITS, hard: false })
+  }
+  return out
+}
+
+const saveWatchPreset: ProtocolTool = {
+  definition: {
+    type: 'function',
+    function: {
+      name: 'SaveWatchPreset',
+      description:
+        '建一个预设，或者往预设的名单里加、减应用和网站。预设 = 一套黑名单（只管名单里的）或白名单（名单之外的都拦），由监督规则来用。' +
+        '主人说了要建、要加要减才用；建新预设要主人开口。应用写 exe 名（比如 GenshinImpact.exe，不确定就先用 GetAppUsageByDay 看主人电脑上它叫什么），安卓应用写包名并带 platform=android；网站写域名（比如 bilibili.com）。' +
+        '加进去的项不带限制（黑名单里就是禁止）；次数、时长、AI 管控这些限制由主人在协议志里设，已有的项再加一次不会动它的限制。' +
+        '被过了磨合期的协议调用着的预设，改它要主人说得出理由，写进 reason。',
+      parameters: {
+        type: 'object',
+        properties: {
+          preset: { type: 'string', description: '哪个预设：id 或名字。要新建时写新名字，并带 create=true' },
+          create: { type: 'boolean', description: '这个名字的预设还没有时新建（主人说了要建才带）' },
+          mode: { type: 'string', enum: [...PRESET_MODES], description: 'block 黑名单 / allow 白名单。新建时不给 = block' },
+          rename: { type: 'string', description: '改名' },
+          add: {
+            type: 'array',
+            description: '要加进名单的项',
+            items: {
+              type: 'object',
+              properties: {
+                kind: { type: 'string', enum: ['app', 'site'] },
+                target: { type: 'string', description: '应用 = exe 名 / 安卓包名；网站 = 域名' },
+                platform: { type: 'string', enum: [...ENTRY_PLATFORMS], description: '只有应用要写；不写 = windows' },
+                label: { type: 'string', description: '显示的名字，安卓包名不好认时写' },
+              },
+              required: ['kind', 'target'],
+            },
+          },
+          remove: { type: 'array', items: { type: 'string' }, description: '要从名单里去掉的项：写 target 或显示的名字' },
+          reason: { type: 'string', description: '为什么这样改（改被过了磨合期的协议调用着的预设时必填）' },
+        },
+        required: ['preset'],
+      },
+    },
+  },
+  async execute(args) {
+    const key = text(args.preset)
+    if (!key) return '请说明是哪个预设（preset）'
+    const [presets, rules] = await Promise.all([fetchPresets(), fetchRules()])
+    const found = findNamed(presets, key, '预设')
+    if (typeof found === 'string' && args.create !== true) return `${found}。要新建就带 create=true（主人说了要建才带）`
+    const existing = typeof found === 'string' ? null : found
+
+    const modeRaw = text(args.mode)
+    const mode = modeRaw ? PRESET_MODES.find((m) => m === modeRaw) : undefined
+    if (modeRaw && !mode) return 'mode 只能是 block 或 allow'
+    const adds = args.add === undefined ? [] : resolveAdds(args.add)
+    if (typeof adds === 'string') return adds
+    const removes = Array.isArray(args.remove) ? args.remove.map(text).filter(Boolean).map((s) => s.toLowerCase()) : []
+    const rename = text(args.rename)
+
+    if (existing) {
+      const users = rules.filter((r) => existing.usedBy.includes(r.name)).flatMap((r) => r.usedBy)
+      const settled = await settledProtocols([...new Set(users)])
+      if (settled.length > 0 && !text(args.reason)) return settledRefusal(`预设「${existing.name}」经规则`, settled)
+    }
+
+    let preset = existing ?? await createPreset(key, mode ?? 'block')
+    const notFound = removes.filter((r) => !preset.entries.some((e) => e.target.toLowerCase() === r || entryName(e).toLowerCase() === r))
+    const kept = preset.entries.filter((e) => !removes.includes(e.target.toLowerCase()) && !removes.includes(entryName(e).toLowerCase()))
+    const seen = new Set(kept.map(entryKey))
+    const added: PresetEntry[] = []
+    for (const e of adds) {
+      if (seen.has(entryKey(e))) continue
+      seen.add(entryKey(e))
+      added.push(e)
+    }
+    const entries = [...kept, ...added]
+    const entriesChanged = entries.length !== preset.entries.length || added.length > 0
+    const nameChanged = rename !== '' && rename !== preset.name
+    const modeChanged = existing !== null && mode !== undefined && mode !== preset.mode
+    if (entriesChanged || nameChanged || modeChanged) {
+      preset = await updatePreset(preset.id, {
+        name: nameChanged ? rename : undefined,
+        mode: modeChanged ? mode : undefined,
+        entries: entriesChanged ? entries : undefined,
+      })
+    }
+    return [
+      `${existing ? '存好了' : '建好了'}预设：`,
+      presetLine(preset),
+      notFound.length > 0 ? `名单里本来就没有：${notFound.join('、')}` : '',
+      preset.usedBy.length === 0 ? '还没有规则用它：用 SaveWatchRule 让某条规则用它才会生效。' : '',
+      '用一两句话告诉主人改了什么。',
+    ].filter(Boolean).join('\n')
+  },
+}
+
+// ── SaveWatchRule ──
+
+type MutablePatch = { -readonly [K in keyof RulePatch]: RulePatch[K] }
+
+function resolvePresetRef(raw: unknown, presets: readonly WatchPreset[], field: string, wantMode?: WatchPreset['mode']): string | { error: string } {
+  const key = text(raw)
+  if (!key) return ''
+  const found = findNamed(presets, key, '预设')
+  if (typeof found === 'string') return { error: `${field}：${found}。预设要先用 SaveWatchPreset 建好` }
+  if (wantMode && found.mode !== wantMode) return { error: `${field}要用${MODE_META[wantMode].label}预设，「${found.name}」是${MODE_META[found.mode].label}` }
+  return found.id
+}
+
+const saveWatchRule: ProtocolTool = {
+  definition: {
+    type: 'function',
+    function: {
+      name: 'SaveWatchRule',
+      description:
+        '建一条监督规则，或者改一条：开关、时段、哪些天、监控强度、用哪个预设。主人说了要建、要改、要停、要挪时间才用；建新规则要主人开口。' +
+        '规则要开着、并且有今天生效的协议调用它（SaveProtocol 里电子设备监督的条文 rules 写规则名），到了时段电脑才会拦；只建规则不调用，不会执行。' +
+        '时段 start / end 写 HH:mm，end 早于或等于 start 就是跨过半夜（比如 23:30 到 07:00），全天写 00:00 和 00:00。' +
+        `监控强度：${WATCH_STRENGTHS.map((s) => `${s} ${STRENGTH_META[s].label}（${STRENGTH_META[s].desc}）`).join(' / ')}。lock 要配一个白名单预设（allow_preset），只许用名单里的。` +
+        '开着的规则必须选了预设。主人的作息每天在挪（比如每晚提前一点睡）时，按协议说好的节奏改这条规则的时段，不要每天新建一条。' +
+        '被过了磨合期的协议调用着的规则，改它（包括关掉、挪时间、换强度）要主人说得出理由、你也觉得有道理，写进 reason；你觉得没道理就不改，直说为什么。',
+      parameters: {
+        type: 'object',
+        properties: {
+          rule: { type: 'string', description: '哪条规则：id 或名字。要新建时写新名字，并带 create=true' },
+          create: { type: 'boolean', description: '这个名字的规则还没有时新建（主人说了要建才带）' },
+          rename: { type: 'string', description: '改名' },
+          enabled: { type: 'boolean', description: '开 / 关' },
+          start: { type: 'string', description: '时段开始，HH:mm；和 end 一起给' },
+          end: { type: 'string', description: '时段结束，HH:mm；和 start 一起给' },
+          recur: {
+            type: 'object',
+            description: '哪些天，整份替换；全空 = 每天',
+            properties: {
+              weekdays: { type: 'array', items: { type: 'number' }, description: '每周哪几天，1 到 7' },
+              every_days: { type: 'number', description: '每隔几天一次（2 到 60）' },
+              month_days: { type: 'array', items: { type: 'number' }, description: '每月几号' },
+            },
+          },
+          strength: { type: 'string', enum: [...WATCH_STRENGTHS] },
+          preset: { type: 'string', description: '用哪个预设（名字或 id）；空字符串 = 不用' },
+          allow_preset: { type: 'string', description: 'lock 强度时的白名单预设（名字或 id）；空字符串 = 不用' },
+          reason: { type: 'string', description: '为什么这样改（改被过了磨合期的协议调用着的规则时必填）' },
+        },
+        required: ['rule'],
+      },
+    },
+  },
+  async execute(args) {
+    const key = text(args.rule)
+    if (!key) return '请说明是哪条规则（rule）'
+    const [rules, presets] = await Promise.all([fetchRules(), fetchPresets()])
+    const found = findNamed(rules, key, '监督规则')
+    if (typeof found === 'string' && args.create !== true) return `${found}。要新建就带 create=true（主人说了要建才带）`
+    const existing = typeof found === 'string' ? null : found
+
+    const patch: MutablePatch = {}
+    const rename = text(args.rename)
+    if (rename && rename !== existing?.name) patch.name = rename
+    if (typeof args.enabled === 'boolean') patch.enabled = args.enabled
+    if (args.start !== undefined || args.end !== undefined) {
+      const start = parseClock(text(args.start))
+      const end = parseClock(text(args.end))
+      if (start === null || end === null) return '时段要同时给 start 和 end，写成 HH:mm（比如 22:30、06:00）；全天写 00:00 和 00:00'
+      patch.startMin = start
+      patch.endMin = end
+    }
+    if (args.recur !== undefined) {
+      const r = asObject(args.recur)
+      patch.recur = { weekdays: intList(r.weekdays), everyDays: intOrNull(r.every_days), monthDays: intList(r.month_days) }
+    }
+    if (args.strength !== undefined) {
+      const strength = WATCH_STRENGTHS.find((s) => s === text(args.strength))
+      if (!strength) return `strength 只能是 ${WATCH_STRENGTHS.join(' / ')}`
+      patch.strength = strength
+    }
+    if (args.preset !== undefined) {
+      const ref = resolvePresetRef(args.preset, presets, 'preset')
+      if (typeof ref !== 'string') return ref.error
+      patch.presetId = ref
+    }
+    if (args.allow_preset !== undefined) {
+      const ref = resolvePresetRef(args.allow_preset, presets, 'allow_preset', 'allow')
+      if (typeof ref !== 'string') return ref.error
+      patch.allowPresetId = ref
+    }
+
+    if (existing && Object.keys(patch).length > 0) {
+      const settled = await settledProtocols(existing.usedBy)
+      if (settled.length > 0 && !text(args.reason)) return settledRefusal(`规则「${existing.name}」`, settled)
+    }
+
+    let rule = existing ?? await createRule(key)
+    if (Object.keys(patch).length > 0) {
+      try {
+        rule = await updateRule(rule.id, patch)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        return existing ? `没改成：${msg}` : `规则「${rule.name}」建好了，但设置没存上：${msg}（现在是关着的）`
+      }
+    }
+    return [
+      `${existing ? '存好了' : '建好了'}监督规则：`,
+      ruleLine(rule, presets),
+      rule.enabled ? '' : '现在是关着的，不会拦。',
+      rule.usedBy.length === 0 ? '还没有协议调用它：用 SaveProtocol 让某条电子设备监督的条文调用它（rules 写规则名）才会执行。' : '',
+      '用一两句话告诉主人改了什么。',
+    ].filter(Boolean).join('\n')
   },
 }
 
@@ -149,7 +434,7 @@ function resolveClauses(raw: unknown, old: readonly CharterClause[], rules: read
       const wanted = item.rules.map(text).filter(Boolean)
       const missing = wanted.filter((name) => !rules.some((r) => r.name === name))
       if (missing.length > 0) {
-        return `没有叫「${missing.join('、')}」的监督规则。规则要主人先在「监督规则」页里建好；这一条可以先不带 rules 存下，并告诉主人还缺哪几条规则`
+        return `没有叫「${missing.join('、')}」的监督规则。主人要的话先用 SaveWatchRule 建好再调用；或者这一条先不带 rules 存下，并告诉主人还缺哪几条规则`
       }
       ruleIds = rules.filter((r) => wanted.includes(r.name)).map((r) => r.id)
     }
@@ -186,7 +471,7 @@ const saveProtocol: ProtocolTool = {
         '协议是一件事，也可以是全天的规矩（比如作息）。章程有四部分，传了哪部分就整份换掉哪部分，没传的不动：' +
         'clauses 条文：用主人的原话，他写几条就是几条，不拆、不并、不删、不改词。主人只说了大意没给条文时才由你起草：每条一句短话，三五条。' +
         `每条标一个执行方式，主人标了就照他的：${TOOL_DESC}。` +
-        '电子设备监督的条文靠调用监督规则来执行（一条条文可以调用好几条规则，比如「早睡早起」「午间正点吃饭」各是一条规则）：用 GetWatchRules 看有哪些，在 rules 里写规则名；主人提到的规则还没有时，条文照存，告诉他去协议志的「监督规则」页里建。' +
+        '电子设备监督的条文靠调用监督规则来执行（一条条文可以调用好几条规则，比如「早睡早起」「午间正点吃饭」各是一条规则）：用 GetWatchRules 看有哪些，在 rules 里写规则名；主人提到的规则还没有时，条文照存，问他要不要你用 SaveWatchRule 建（时段、管哪些应用和网站要他说）。' +
         `sources 来路：关联主人已有的锚点句，${ROLE_DESC}。先用 FindAnchorSentences 找；` +
         '主人给的句子笔记里还没有时，不要卡在这里：先把条文存了，再用 ProposeNote（带 protocol）一句一句提给他认，认下的会自动关联过来。' +
         'term 期限：days 做多少天，或者 until 到哪天（YYYY-MM-DD），两样都不给 = 不设期限。主人没提就不传。' +
@@ -297,4 +582,4 @@ const saveProtocol: ProtocolTool = {
   },
 }
 
-export const PROTOCOL_TOOLS: readonly ProtocolTool[] = [getProtocols, getWatchRules, saveProtocol]
+export const PROTOCOL_TOOLS: readonly ProtocolTool[] = [getProtocols, getWatchRules, saveProtocol, saveWatchRule, saveWatchPreset]

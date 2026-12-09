@@ -50,6 +50,8 @@ const TOOL_LABELS: Record<string, string> = {
   GetProtocols: '看协议',
   GetWatchRules: '看监督规则',
   SaveProtocol: '立协议 / 改章程',
+  SaveWatchRule: '建 / 改监督规则',
+  SaveWatchPreset: '改预设名单',
   GetAnchors: '查锚点句',
   UpdateAnchor: '修改锚点句',
   UpdateAnchorSentence: '修改锚点句',

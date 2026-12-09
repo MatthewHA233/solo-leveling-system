@@ -311,6 +311,30 @@ export async function createNotePage(
   return mapMeta(await call<RawMeta>('POST', `${NOTES}/pages`, { parent_id: parentId, ...init }))
 }
 
+export interface AnchorSentence {
+  readonly blockId: string
+  readonly text: string
+  /** 动机 motive / 观点 view / 实践 practice，没标是 '' */
+  readonly category: string
+  /** 现在是第几版（还没写字是 0） */
+  readonly version: number
+  /** 有多少处引用点到了这一句 */
+  readonly refs: number
+  readonly createdAt: string
+  readonly updatedAt: string
+}
+
+/** 一个锚点底下的锚点句（协议的来路要核对句子在不在、类别对不对） */
+export async function fetchAnchorSentences(anchorId: string): Promise<AnchorSentence[]> {
+  const rows = await call<{
+    block_id: string; text: string; category: string; version: number; refs: number; created_at: string; updated_at: string
+  }[]>('GET', `${NOTES}/anchors/${encodeURIComponent(anchorId)}/sentences`)
+  return rows.map((r) => ({
+    blockId: r.block_id, text: r.text, category: r.category, version: r.version, refs: r.refs,
+    createdAt: r.created_at, updatedAt: r.updated_at,
+  }))
+}
+
 /** 跨锚点找出来的一句锚点句 */
 export interface SentenceHit {
   readonly anchorId: string

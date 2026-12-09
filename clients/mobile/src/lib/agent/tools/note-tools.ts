@@ -6,7 +6,7 @@
 //
 // 和 desktop 的不同：
 //   · 读的三个工具（SearchNotes / ReadNotePage / FindAnchorSentences）连不上电脑时读手机上的镜像，结果里写明是副本
-//   · ProposeNote 没有 protocol 参数：手机端没有协议工具，提议不关联协议（见 ../note-proposals.ts 文件头）
+//   · ProposeNote 没有 protocol 参数：提议不关联协议（见 ../note-proposals.ts 文件头）
 //   · UpdateAnchorSentence 改归了锚点的句子：桌面端走 anchor-outline.ts retitleOutlineBlock，这里经局域网读出锚点页、
 //     换掉那一块的字、整页存回，做的是同一件事；存完让镜像拉一轮
 // ══════════════════════════════════════════════
