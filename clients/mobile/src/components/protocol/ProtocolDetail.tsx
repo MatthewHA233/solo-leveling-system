@@ -45,7 +45,8 @@ export interface ProtocolDetailProps {
   readonly onBack: () => void
   readonly onRename: (id: string, name: string) => void
   /** 删成了返回 true */
-  readonly onRemove: (id: string) => Promise<boolean>
+  /** 删掉返回 null；没删成返回原因 */
+  readonly onRemove: (id: string) => Promise<string | null>
 }
 
 /** 页面底边到屏幕底边还有多远（底下是 Tab 栏）：键盘只需要顶起盖住页面的那一截 */
@@ -65,6 +66,7 @@ export default function ProtocolDetail({ protocol, palette, startInEdit = false,
   const [mode, setMode] = useState<Mode>(startInEdit ? 'edit' : 'read')
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [liveNotice, setLiveNotice] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
   const [deleting, setDeleting] = useState(false)
   const charter = useCharter(protocol.id)
   const lib = useWatchLibrary()
@@ -82,9 +84,10 @@ export default function ProtocolDetail({ protocol, palette, startInEdit = false,
   const doDelete = async () => {
     setConfirmDelete(false)
     setDeleting(true)
-    const ok = await onRemove(protocol.id)
+    const failed = await onRemove(protocol.id)
     setDeleting(false)
-    if (ok) onBack()
+    if (failed) setDeleteError(failed)
+    else onBack()
   }
 
   return (
@@ -162,6 +165,15 @@ export default function ProtocolDetail({ protocol, palette, startInEdit = false,
         hideCancel
         onCancel={() => setLiveNotice(false)}
         onConfirm={() => setLiveNotice(false)}
+      />
+      <ConfirmDialog
+        open={deleteError !== null}
+        title="没删成"
+        body={deleteError ?? ''}
+        confirmText="知道了"
+        hideCancel
+        onCancel={() => setDeleteError(null)}
+        onConfirm={() => setDeleteError(null)}
       />
     </View>
   )

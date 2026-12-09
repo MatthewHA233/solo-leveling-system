@@ -37,7 +37,8 @@ export interface ProtocolLockData {
   readonly reload: () => Promise<void>
   readonly create: (name: string) => Promise<LockProtocol | null>
   readonly rename: (id: string, name: string) => void
-  readonly remove: (id: string) => Promise<boolean>
+  /** 删掉返回 null；没删成返回原因 */
+  readonly remove: (id: string) => Promise<string | null>
   readonly stop: () => Promise<void>
   readonly cancel: () => Promise<void>
 }
@@ -141,17 +142,17 @@ export function useProtocolLock(): ProtocolLockData {
       })
   }, [report, reloadProtocols])
 
-  const remove = useCallback(async (id: string) => {
+  /** 删掉返回 null；没删成返回原因（详情页自己弹出来，列表页的横条在详情页上看不到） */
+  const remove = useCallback(async (id: string): Promise<string | null> => {
     try {
       await deleteProtocol(id)
       setProtocols((prev) => prev.filter((p) => p.id !== id))
       refreshWatch()
-      return true
+      return null
     } catch (e) {
-      report(e)
-      return false
+      return errorText(e)
     }
-  }, [report])
+  }, [])
 
   // 局的变化都以电脑为准：调完再整体刷新一次
   const runSession = useCallback(async (action: () => Promise<unknown>) => {

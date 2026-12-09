@@ -204,6 +204,17 @@ const ISLAND_PREFIX: &str = "island:";
 /// 监督规则到点开的局：protocol_id = "rule:<规则 id，几条同时生效就用 + 连起来>"
 const RULE_PREFIX: &str = "rule:";
 
+/// 正在进行的这一局是不是靠这份协议撑着：就是它开的，或者是监督规则开的、它的章程调用着其中一条规则
+fn session_leans_on(session_protocol_id: &str, protocol_id: &str, charter_json: Option<&str>) -> bool {
+    if session_protocol_id == protocol_id {
+        return true;
+    }
+    match (session_protocol_id.strip_prefix(RULE_PREFIX), charter_json) {
+        (Some(rules), Some(json)) => rules.split('+').any(|r| crate::protocol_charter::charter_calls_rule(json, r)),
+        _ => false,
+    }
+}
+
 /// 灰色地带的一次 AI 判断（复盘用）
 #[derive(Debug, Serialize)]
 pub struct ProtocolJudgment {
@@ -649,9 +660,24 @@ impl Database {
         get_protocol(&conn, id)?.ok_or_else(|| "协议不存在".to_string())
     }
 
-    /// 删除只是藏起来：历史上的局还指着它
+    /// 删除只是藏起来：历史上的局还指着它。
+    /// 正在进行的这一局靠它撑着时不让删（删了锁就跟着散了，等于绕过）：这一局就是它，
+    /// 或者这一局是监督规则开的、而它的条文调用着其中的规则（规则没人调用，下一轮就不执行了）
     pub async fn protocols_delete(&self, id: &str) -> Result<(), String> {
         let conn = self.conn.lock().await;
+        if let Some(session) = current_session(&conn)? {
+            let charter: Option<String> = conn
+                .query_row("SELECT charter FROM protocol_charters WHERE protocol_id = ?1", params![id], |r| r.get(0))
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if session_leans_on(&session.protocol_id, id, charter.as_deref()) {
+                return Err(if session.protocol_id == id {
+                    format!("「{}」这一局正在进行，先结束这一局再删", session.protocol_name)
+                } else {
+                    format!("它调用的监督规则正在执行（「{}」），等这一段结束再删", session.protocol_name)
+                });
+            }
+        }
         conn.execute(
             "UPDATE protocols SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL",
             params![id, fmt_time(now())],
@@ -1017,5 +1043,21 @@ impl Database {
         list.sort_by(|a, b| b.seconds.cmp(&a.seconds));
         list.truncate(APP_USAGE_LIMIT);
         Ok(list)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delete_blocked_while_session_leans_on_protocol() {
+        let charter = r#"{"clauses":[{"id":"c1","text":"按时睡","tool":"device","rule_ids":["r1"]}]}"#;
+        assert!(session_leans_on("p1", "p1", None), "这一局就是它");
+        assert!(!session_leans_on("p2", "p1", Some(charter)), "别的协议手动开的局不相干");
+        assert!(session_leans_on("rule:r0+r1", "p1", Some(charter)), "规则开的局里有它调用的规则");
+        assert!(!session_leans_on("rule:r2", "p1", Some(charter)), "规则开的局里没有它调用的");
+        assert!(!session_leans_on("rule:r1", "p1", None), "没写章程就没调用规则");
+        assert!(!session_leans_on("island:r1", "p1", Some(charter)), "浮岛的局不看章程");
     }
 }

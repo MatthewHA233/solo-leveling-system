@@ -93,9 +93,9 @@ export default function ProtocolScreen() {
 
   // 删成了直接回首页（和列表里去掉它同一轮画，不闪「找不到」）
   const remove = async (id: string) => {
-    const ok = await data.remove(id)
-    if (ok) setOpened(null)
-    return ok
+    const failed = await data.remove(id)
+    if (!failed) setOpened(null)
+    return failed
   }
 
   const create = async (name: string) => {
