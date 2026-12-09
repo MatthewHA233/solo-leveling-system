@@ -313,11 +313,26 @@ export interface TagAliasRecord {
   fullPath: string
 }
 
-/** 电脑上此刻正在执行的锁（手动开的协议，或浮岛 / 日程带的锁） */
+export type LockSource = 'manual' | 'island' | 'rule'
+
+const LOCK_SOURCE_TEXT: Record<LockSource, string> = {
+  manual: '主人手动开的协议',
+  island: '浮岛 / 日程带的锁',
+  rule: '监督规则到点开的锁',
+}
+
+/** 这一局的来路：后端开局时 protocol_id 带前缀，浮岛的是 island:，监督规则的是 rule:（protocol.rs） */
+export function lockSourceOf(protocolId: string): LockSource {
+  if (protocolId.startsWith('island:')) return 'island'
+  if (protocolId.startsWith('rule:')) return 'rule'
+  return 'manual'
+}
+
+/** 电脑上此刻正在执行的锁（手动开的协议、浮岛 / 日程带的锁，或监督规则到点开的锁） */
 export interface LockStateRecord {
   name: string
-  /** 浮岛 / 日程带的锁；否则是主人手动开的协议 */
-  fromIsland: boolean
+  /** manual = 主人手动开的协议；island = 浮岛 / 日程带的；rule = 监督规则到点开的 */
+  source: LockSource
   /** allow = 白名单（名单之外都拦）；block = 锁名单（只拦名单里的） */
   mode: 'allow' | 'block'
   apps: { rule: string; gray: boolean }[]
@@ -470,8 +485,8 @@ export function buildDynamicContext(params: DynamicContextParams = {}): string {
   if (params.lockState) {
     const l = params.lockState
     const names = (list: { rule: string; gray: boolean }[]) => list.map((e) => (e.gray ? `${e.rule}（灰）` : e.rule)).join('、')
-    const source = l.fromIsland ? '浮岛 / 日程带的锁' : '主人手动开的协议'
-    const until = l.endAt ? `到 ${l.endAt} 解开` : l.fromIsland ? '里面的事做完才解开' : '没有定结束时刻'
+    const source = LOCK_SOURCE_TEXT[l.source]
+    const until = l.endAt ? `到 ${l.endAt} 解开` : l.source === 'island' ? '里面的事做完才解开' : '没有定结束时刻'
     const scope = l.mode === 'block' ? '只拦下面名单里的，别的照常能用' : '只放行下面名单里的，别的都拦'
     const lines = [
       `电脑上正在执行「${l.name}」（${source}），${l.startedAt} 开始，${until}。${scope}。`,

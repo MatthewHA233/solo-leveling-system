@@ -27,7 +27,7 @@ import { DEFAULT_CONFIG, getDashScopeApiKey, loadConfig, updateConfig } from './
 import type { AgentConfig } from './lib/agent/agent-config'
 import { configUpdatesFromSettings, seedWrites, settingWrites } from './lib/agent/synced-settings'
 import { getFeatureModel, getFishApiKey, getModelDef, logModelUsage, modelSeesImages, pullCatalogModels, realtimeUsageToDashScope, saveFishApiKey, sumModelCalls, type RealtimeUsage } from './lib/model-audit'
-import { buildStaticPrompt, buildDynamicContext, buildConversationSummary } from './lib/ai/prompt-templates'
+import { buildStaticPrompt, buildDynamicContext, buildConversationSummary, lockSourceOf } from './lib/ai/prompt-templates'
 import type { ActivityTagRecord, AppUsageRecord, BiliRecord, GoalRecord, LockStateRecord } from './lib/ai/prompt-templates'
 import { fetchCurrentSession } from './lib/protocol-api'
 import { fetchProtocolBriefing } from './lib/protocol-brief'
@@ -2579,12 +2579,12 @@ export default function App() {
     ] as const)
     // 今天生效的协议；读不到就不带这一段
     const briefing = briefingRes.status === 'fulfilled' ? briefingRes.value : null
-    // 此刻正在执行的锁（手动开的协议或浮岛带的），没有就不带这一段
+    // 此刻正在执行的锁（手动开的协议、浮岛带的或监督规则开的），没有就不带这一段
     const lockSession = lockRes.status === 'fulfilled' && lockRes.value && !lockRes.value.endedAt ? lockRes.value : null
     const lockState: LockStateRecord | undefined = lockSession
       ? {
           name: lockSession.protocolName,
-          fromIsland: lockSession.protocolId.startsWith('island:'),
+          source: lockSourceOf(lockSession.protocolId),
           mode: lockSession.mode,
           apps: [...lockSession.apps],
           sites: [...lockSession.sites],

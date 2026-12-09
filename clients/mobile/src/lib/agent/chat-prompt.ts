@@ -24,6 +24,7 @@ import {
   type AppUsageRecord,
   type BiliRecord,
   type GoalRecord,
+  lockSourceOf,
   type LockStateRecord,
   type ProtocolBriefRecord,
 } from '../ai/prompt-templates'
@@ -224,12 +225,12 @@ export function createPromptFlow(core: ChatCore): PromptFlow {
     ])
     // 今天生效的协议；读不到就不带这一段。顺口提的那条在取回来以后再挑
     const briefing = briefsRes ? { protocols: briefsRes, nudge: pickNudge(briefsRes, Date.now()) } : null
-    // 电脑上此刻正在执行的锁（手动开的协议或浮岛带的），没有就不带这一段
+    // 电脑上此刻正在执行的锁（手动开的协议、浮岛带的或监督规则开的），没有就不带这一段
     const lockSession = lockRes && !lockRes.endedAt ? lockRes : null
     const lockState: LockStateRecord | undefined = lockSession
       ? {
           name: lockSession.protocolName,
-          fromIsland: lockSession.protocolId.startsWith('island:'),
+          source: lockSourceOf(lockSession.protocolId),
           mode: lockSession.mode,
           apps: [...lockSession.apps],
           sites: [...lockSession.sites],
