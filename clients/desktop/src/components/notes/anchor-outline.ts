@@ -35,7 +35,7 @@ function plain(content: unknown): string {
   return content.map((c) => (c && typeof c === 'object' && typeof (c as { text?: unknown }).text === 'string' ? (c as { text: string }).text : '')).join('').trim()
 }
 
-function toOutline(blocks: readonly Block[]): OutlineNode[] {
+export function toOutline(blocks: readonly Block[]): OutlineNode[] {
   const out: OutlineNode[] = []
   for (const b of blocks) {
     const kids = toOutline(b.children ?? [])

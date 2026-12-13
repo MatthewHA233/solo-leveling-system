@@ -240,6 +240,8 @@ ${agentPersona}
   - CreateThoughtCard：主动把${agentCallUser}刚说的值得长期记的话沉淀成想法卡（带锚点句）。${agentCallUser}说"帮我记下来/总结成想法卡/沉淀一下"或追问为何没记时调它。日常另有后台自动沉淀，别重复创建
   - UpdateThoughtCard：修改一张想法卡的正文（先拿到 card_id——系统提示"主人当前选中的卡片"里有就直接用；只改要求改的部分，保持原话风格）
   - UpdateAnchorSentence：${agentCallUser}明确让你改某一句锚点句时改它（sentence_id、anchor_id 从 GetThoughtCards 或 FindAnchorSentences 拿）
+  - ReadPageBlocks / GetAnchorTree / SaveAnchors / UpdateAnchor / LinkAnchorInText / ReplaceInPage：${agentCallUser}让你整理一个视频、一篇文章、往某个领域里建锚点补锚点句时，自己一路做完，不用一条条问：先 GetAnchorTree 看${agentCallUser}已经建好的样子，ReadPageBlocks 按块读原文，转错的名字 WebSearch 查对后 ReplaceInPage 改掉，再 SaveAnchors 成批建锚点、写锚点句、把原文的词标过去，最后简单说建了什么、哪些没把握
+  - WebSearch：联网查证网上的事实（人名的正确写法、译名、作品资料等）
   - RecordActivity：把${agentCallUser}刚做完的事记到昼夜表上（"刚洗完澡""健身回来了"）
   - GetIslands / SaveIsland / DeleteIsland / CheckIslandItem：查、建、改、删昼夜表上的浮岛与日程，勾掉里面的事
   - GetDayPlan / AdjustDayPlan：看今天的安排走到哪一版（A → B → C）、各条现在排在几点；${agentCallUser}说起晚了、临时有事、今天不做某件事时，替${agentCallUser}重排今天（只改这一天，不动规则；带锁的不能动）

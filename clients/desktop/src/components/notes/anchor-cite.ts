@@ -79,6 +79,25 @@ function markWord(content: unknown, word: string, value: string): unknown[] | nu
   return done ? out : null
 }
 
+/**
+ * 这个词已经标成了这个锚点（比如只标了锚点、没点到句子，或者点到的那句已经删了）：改成指向 value。
+ * 只认整段字就是这个词的那一处。找不到返回 null
+ */
+function repointWord(content: unknown, word: string, anchorId: string, value: string): unknown[] | null {
+  if (!Array.isArray(content)) return null
+  const needle = word.toLowerCase()
+  let done = false
+  const out = content.map((item) => {
+    const run = item as Partial<TextRun>
+    const current = run?.styles?.[ANCHOR_STYLE]
+    if (done || run?.type !== 'text' || typeof current !== 'string' || current.split(' ')[0] !== anchorId) return item
+    if ((run.text ?? '').trim().toLowerCase() !== needle) return item
+    done = true
+    return { ...run, styles: { ...run.styles, [ANCHOR_STYLE]: value } }
+  })
+  return done ? out : null
+}
+
 function mapBlock(blocks: readonly Block[], id: string, change: (b: Block) => Block): { blocks: Block[]; hit: boolean } {
   let hit = false
   const out = blocks.map((b) => {
@@ -96,23 +115,63 @@ function mapBlock(blocks: readonly Block[], id: string, change: (b: Block) => Bl
  * 那一块里这个词已经都标过了、或者那一块不是普通文字（表格之类）时抛错。
  */
 export async function citeMention(pageId: string, blockId: string, word: string, anchorId: string, sentenceId: string): Promise<void> {
-  if (!word.trim()) throw new Error('不知道该标哪个词')
+  const [outcome] = await citeMentions(pageId, [{ blockId, word, anchorId, sentenceId }])
+  if (outcome.error) throw new Error(outcome.error)
+}
+
+/** 原文里要标的一处：哪一块里的哪个词，标成哪个锚点、点到哪一句（sentenceId 空串 = 不点到句子） */
+export interface CiteMark {
+  readonly blockId: string
+  readonly word: string
+  readonly anchorId: string
+  readonly sentenceId: string
+}
+
+export interface CiteOutcome {
+  readonly mark: CiteMark
+  /** null = 标上了 */
+  readonly error: string | null
+}
+
+/**
+ * 在同一页里一次标好几处：读一次、存一次（Fairy 成批建锚点时一个视频要标几十处）。每一处各自成功或失败。
+ * 先找这一块里还没标过的这个词；没有的话，这个词已经标成了同一个锚点的，改成点到这一句。
+ */
+export async function citeMentions(pageId: string, marks: readonly CiteMark[]): Promise<CiteOutcome[]> {
   // 原文那一页要是正开着，先让它把没存的改动存掉
   await flushOpenPage(pageId)
   const page = await fetchNotePage(pageId)
-  let marked = false
-  const value = sentenceId ? `${anchorId} ${sentenceId}` : anchorId
-  const next = mapBlock(page.content as Block[], blockId, (b) => {
-    const content = markWord(b.content, word, value)
-    if (!content) return b
-    marked = true
-    return { ...b, content }
-  })
-  if (!next.hit) throw new Error('原文里的这一块已经不在了')
-  if (!marked) throw new Error('这一块里没有还能标的「' + word + '」（可能已经标过了，或者它在表格里）')
-  await updateNotePage(pageId, { content: next.blocks, contentText: blocksToText(next.blocks) })
-  announcePageReplaced(pageId)
-  announceIndexChanged()
+  let blocks = page.content as Block[]
+  const outcomes: CiteOutcome[] = []
+  for (const mark of marks) {
+    const word = mark.word.trim()
+    if (!word) {
+      outcomes.push({ mark, error: '不知道该标哪个词' })
+      continue
+    }
+    const value = mark.sentenceId ? `${mark.anchorId} ${mark.sentenceId}` : mark.anchorId
+    let marked = false
+    const next = mapBlock(blocks, mark.blockId, (b) => {
+      const content = markWord(b.content, word, value) ?? repointWord(b.content, word, mark.anchorId, value)
+      if (!content) return b
+      marked = true
+      return { ...b, content }
+    })
+    if (!next.hit) {
+      outcomes.push({ mark, error: '原文里的这一块已经不在了' })
+    } else if (!marked) {
+      outcomes.push({ mark, error: `这一块里没有还能标的「${word}」（可能已经标成了别的锚点，或者它在表格里）` })
+    } else {
+      blocks = next.blocks
+      outcomes.push({ mark, error: null })
+    }
+  }
+  if (outcomes.some((o) => o.error === null)) {
+    await updateNotePage(pageId, { content: blocks, contentText: blocksToText(blocks) })
+    announcePageReplaced(pageId)
+    announceIndexChanged()
+  }
+  return outcomes
 }
 
 /**
