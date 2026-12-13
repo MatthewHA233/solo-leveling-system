@@ -52,6 +52,7 @@ import { contextEventLine, finishToolCall, startToolCall, toolCallLine, type Con
 import { withBrowserArgs } from './lib/webview-args'
 import { buildAsrContext, buildAsrVocabulary } from './lib/voice/asr-hints'
 import { createUserMessage, getMessageText, isAssistantMessage, userContentWithImages } from './lib/llm/types'
+import { dropTrailingErrors, planRetry, reloadImages } from './lib/agent/chat-retry'
 import {
   CHAT_IMAGES_UPDATED, chatImageUrl, initChatImages, loadRestoredImages, parseImageMarker, withImageMarker, type PendingImage,
 } from './lib/agent/chat-images'
@@ -320,6 +321,8 @@ interface TurnSource {
   readonly preShown?: boolean
   /** 这一轮由后台通知发起 */
   readonly notices?: readonly QueuedMessage[]
+  /** 重试上一轮没答上的（lib/agent/chat-retry.ts）：不加新的话，接着历史重跑 */
+  readonly retry?: boolean
 }
 
 function makeSessionMessage(
@@ -2725,9 +2728,12 @@ export default function App() {
   // 打字和语音（级联）都走这里：同一个主循环、同一个 Fairy（一个大脑）。
   // 实时（实验）语音模式的回复另走 Omni WS，不经过这里。
   const handleSend = useCallback(async (text: string, fromVoice = false, _modeOverride?: ChatMode, images: readonly PendingImage[] = [], userTimestamp?: string, turn: TurnSource = {}) => {
-    if (!text.trim() && images.length === 0) return
-    // 主人刚打的字：要显示气泡、落库、计进标题。排过队的话已经做过了；通知不是主人说的
-    const typed = !fromVoice && !turn.preShown && !turn.notices
+    // 重试：主人那句早就在历史和库里了，这里拿到这一轮怎么接着跑；已经答上了就不跑
+    const retryPlan = turn.retry ? planRetry(conversationRef.current) : null
+    if (turn.retry && !retryPlan) return
+    if (!retryPlan && !text.trim() && images.length === 0) return
+    // 主人刚打的字：要显示气泡、落库、计进标题。排过队的话已经做过了；通知不是主人说的；重试的那句也早存过了
+    const typed = !fromVoice && !turn.preShown && !turn.notices && !retryPlan
     // 主人这句的时间：气泡、发给模型的那条、落库的那行用同一个（压缩按时间在库里找分界）
     const sentAt = userTimestamp ?? new Date().toISOString()
     // 这一轮属于发起时的会话：切走之后，迟到的回复写回原会话，不能进新会话，也不能盖掉新会话的历史
@@ -2775,8 +2781,9 @@ export default function App() {
     const systemPrompt = await refreshSystemPrompt(text)
 
     const agentMsgId = crypto.randomUUID()
-    const imageBlocks = images.map((i) => i.block)
-    const userMsg = createUserMessage(text, { images: imageBlocks, timestamp: sentAt })
+    const imageBlocks = retryPlan ? retryPlan.images : images.map((i) => i.block)
+    // 重试时就是历史里那一句（去掉了当时的实时背景），下面换上这一刻的再发
+    const userMsg = retryPlan ? retryPlan.human : createUserMessage(text, { images: imageBlocks, timestamp: sentAt })
     // Fairy 气泡出现的时间，回复落库用同一个（时间顺序要排在主人这句和工具记录后面）
     let agentTimestamp = ''
     const bubbleTimestamp = () => agentTimestamp || (agentTimestamp = new Date().toISOString())
@@ -2894,7 +2901,7 @@ export default function App() {
       ? { ...userMsg, turnReminder }
       : {
           ...userMsg,
-          message: { ...userMsg.message, content: userContentWithImages(withSystemReminder(text, dynamicContext), imageBlocks) },
+          message: { ...userMsg.message, content: userContentWithImages(withSystemReminder(retryPlan ? retryPlan.text : text, dynamicContext), imageBlocks) },
         }
 
     // 压缩用的参数：门槛按这个模型算；写摘要和这轮聊天同一个模型、系统提示词、工具定义（好吃缓存）
@@ -2917,10 +2924,15 @@ export default function App() {
     }
 
     try {
-      // 整段已经超过硬上限就先压完再发；后台摘要还在写就等它几秒
-      if (sessionIdRef.current === turnSessionId) await compactor.beforeSend(compactCtx, apiUserMsg)
+      // 整段已经超过硬上限就先压完再发；后台摘要还在写就等它几秒。重试接的是已经在历史里的那一轮，不在这时候压
+      if (!retryPlan && sessionIdRef.current === turnSessionId) await compactor.beforeSend(compactCtx, apiUserMsg)
+      const sendMessages = retryPlan
+        ? [...retryPlan.head, apiUserMsg, ...retryPlan.tail]
+        : [...conversationRef.current, apiUserMsg]
+      // 这一次新跑出来的从这里开始：工具记录、回复只取这之后的（重试时前面那段工具调用早存过了）
+      const runStart = sendMessages.length
       const newHistory = await runQueryLoop({
-        messages: [...conversationRef.current, apiUserMsg],
+        messages: sendMessages,
         systemPrompt: staticPrompt || systemPrompt,
         turnReminder,
         apiOptions: {
@@ -3039,7 +3051,7 @@ export default function App() {
 
       // 只看本轮新增的部分：接口报错时本轮没有 assistant，扫整段历史会取到上一轮的回复，再存一遍
       const replyText = (() => {
-        for (let i = newHistory.length - 1; i >= 0 && newHistory[i] !== apiUserMsg; i--) {
+        for (let i = newHistory.length - 1; i >= runStart; i--) {
           const m = newHistory[i]
           if (isAssistantMessage(m)) return getMessageText(m)
         }
@@ -3050,7 +3062,8 @@ export default function App() {
       //   绑定了语境卡（展开转录的那张）→ 想法卡关联到那个视频的语境页，触发它的那段原文放在卡片最上面
       //   没绑定（日常聊天）→ 生成独立想法卡
       //   都进笔记的想法卡片（后端把旧的记卡入口转过去）；2026-12-09 起不再往洪流域的旧视频卡上建高亮绑定
-      if (text.trim() && !turn.notices) {
+      // 重试的那句第一次发的时候已经沉淀过了
+      if (text.trim() && !turn.notices && !retryPlan) {
         const speech = text.trim()
         const active = activeContextRef.current
         const focused = focusedCardRef.current
@@ -3126,8 +3139,7 @@ export default function App() {
 
       // ── 持久化本轮：工具记录（切会话、重启后还在）+ 最终 assistant；时间和气泡、发给模型的那条一致（主人那句发出时已经存了）──
       const newPairs: SessionMessage[] = []
-      const turnStart = newHistory.indexOf(apiUserMsg)
-      const traceRow = turnStart >= 0 ? toolTraceRow(newHistory.slice(turnStart + 1), sentAt) : null
+      const traceRow = toolTraceRow(newHistory.slice(runStart), sentAt)
       if (traceRow) newPairs.push({ ...traceRow, id: crypto.randomUUID() })
       if (replyText.trim()) {
         newPairs.push({
@@ -3533,6 +3545,30 @@ export default function App() {
   const sendFromPanel = useCallback((text: string, images: readonly PendingImage[]) => {
     submitTyped(text, images)
   }, [submitTyped])
+
+  // 重发（规则在 lib/agent/chat-retry.ts）。报错那一行的「重试」：这一轮没答上就接着历史重跑，报错那几行（只在界面上）收掉。
+  // 返回有没有跑起来：已经答上了、或者 Fairy 正忙，就没有可重试的
+  const retryTurn = useCallback((): boolean => {
+    if (busyTurnRef.current !== 0 || isProcessingRef.current) return false
+    const plan = planRetry(conversationRef.current)
+    if (!plan) return false
+    setChatMessages((prev) => dropTrailingErrors(prev))
+    void handleSendRef.current?.(plan.text, false, undefined, [], undefined, { retry: true })
+    return true
+  }, [])
+  // 气泡下面的「重新发送」：这句之后 Fairy 还没回过话、这一轮也确实没答上，就是重试；否则当主人把这句又说了一遍，接在最后
+  const resendMessage = useCallback((msg: ChatMessage) => {
+    const list = chatMessagesRef.current
+    const at = list.findIndex((m) => m.id === msg.id)
+    const answered = at >= 0 && list.slice(at + 1).some((m) => m.role === 'agent')
+    if (!answered && retryTurn()) return
+    // 语音那句发出去的是转写
+    const text = (msg.audioUrl ? msg.transcript ?? msg.content : msg.content).trim()
+    void (async () => {
+      const images = msg.images?.length ? await reloadImages(msg.images) : []
+      submitTyped(text, images)
+    })()
+  }, [retryTurn, submitTyped])
   const toggleAiMode = useCallback(() => {
     handleConfigUpdate({ aiMode: config.aiMode === 'omni' ? 'regular' : 'omni' })
   }, [handleConfigUpdate, config.aiMode])
@@ -4115,6 +4151,8 @@ export default function App() {
                     isProcessing={isProcessing}
                     onSend={sendFromPanel}
                     onStop={stopReply}
+                    onResend={resendMessage}
+                    onRetry={retryTurn}
                     takeVoiceImagesRef={takeVoiceImagesRef}
                     agentName={config.agentName}
                     userCallsign={config.agentCallUser}

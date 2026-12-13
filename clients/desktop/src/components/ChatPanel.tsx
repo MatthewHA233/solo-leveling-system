@@ -11,7 +11,7 @@
 
 import { useCallback, useMemo, useRef, useEffect, useState, type MutableRefObject } from 'react'
 import { useChatWindow } from './chat-window'
-import { MessageSquare, Camera, Eye, Volume2, VolumeX, Bug, Radio, History, X, Play, Pause, ImagePlus, Square } from 'lucide-react'
+import { MessageSquare, Camera, Eye, Volume2, VolumeX, Bug, Radio, History, X, Play, Pause, ImagePlus, Square, Copy, Check, RotateCcw } from 'lucide-react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { createPortal } from 'react-dom'
@@ -34,6 +34,7 @@ import { compactNotice } from '../lib/agent/chat-history'
 import LedSegments from './ui/LedSegments'
 import FairyMarkdown from './FairyMarkdown'
 import NoteProposalCards from './NoteProposalCards'
+import { isErrorRow, retryRowId } from '../lib/agent/chat-retry'
 
 // ── 可调旋钮 ──
 const TEXT_SIZE = 13.5
@@ -102,6 +103,10 @@ interface Props {
   readonly onSend: (text: string, images: readonly PendingImage[]) => void
   /** 停掉正在进行的回复和朗读（停止键、Esc） */
   readonly onStop?: () => void
+  /** 主人那句气泡下面的「重新发送」 */
+  readonly onResend?: (message: ChatMessage) => void
+  /** 报错那一行的「重试」：接着历史重跑没答上的那一轮 */
+  readonly onRetry?: () => void
   /** 语音发送时取走待发的图片（面板把取图函数写进这里） */
   readonly takeVoiceImagesRef?: MutableRefObject<() => readonly PendingImage[]>
   /** 呼号来自 AI 人设配置（名称 / 称呼用户为），不硬编码 */
@@ -136,7 +141,7 @@ function parseModalityList(raw: string | null | undefined): string[] {
   }
 }
 
-export default function ChatPanel({ messages, isProcessing, onSend, onStop, takeVoiceImagesRef, agentName = 'Fairy', userCallsign = '主人', gazeTarget = null, aiMode = 'regular', onToggleAiMode, cameraReady, cameraPresent, cameraWindowOpen, onToggleCamera, ttsEnabled, onToggleTts, onOpenSessions, sessionsOpen, sessionTitle, fairyState = 'idle', contextRatio = 0 }: Props) {
+export default function ChatPanel({ messages, isProcessing, onSend, onStop, onResend, onRetry, takeVoiceImagesRef, agentName = 'Fairy', userCallsign = '主人', gazeTarget = null, aiMode = 'regular', onToggleAiMode, cameraReady, cameraPresent, cameraWindowOpen, onToggleCamera, ttsEnabled, onToggleTts, onOpenSessions, sessionsOpen, sessionTitle, fairyState = 'idle', contextRatio = 0 }: Props) {
   const [input, setInput] = useState('')
   const [pendingImages, setPendingImages] = useState<readonly PendingImage[]>([])
   const pendingImagesRef = useRef<readonly PendingImage[]>([])
@@ -151,6 +156,7 @@ export default function ChatPanel({ messages, isProcessing, onSend, onStop, take
   const scrollRef = useRef<HTMLDivElement>(null)
   // 只画最近的一段，往上滚再接更早的（见 chat-window.ts）
   const chatWindow = useChatWindow(messages, scrollRef)
+  const retryId = useMemo(() => retryRowId(messages), [messages])
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const [activeDebugSnaps, setActiveDebugSnaps] = useState<ApiRequestSnapshot[] | null>(null)
   const [activeOmniDebug, setActiveOmniDebug] = useState<OmniDebugInfo | null>(null)
@@ -489,6 +495,9 @@ export default function ChatPanel({ messages, isProcessing, onSend, onStop, take
               userCallsign={userCallsign}
               onDebug={msg.debugSnapshots ? () => setActiveDebugSnaps(msg.debugSnapshots!) : undefined}
               onOmniDebug={msg.omniDebugInfo ? () => setActiveOmniDebug(msg.omniDebugInfo!) : undefined}
+              // Fairy 正在回话时不给重发：这时点下去会把同一句话排进队里再说一遍
+              onResend={onResend && !isProcessing && msg.role === 'user' && !msg.queued ? () => onResend(msg) : undefined}
+              onRetry={onRetry && !isProcessing && msg.id === retryId ? onRetry : undefined}
             />
           ))}
 
@@ -1026,12 +1035,14 @@ function BubbleImages({ images }: { images: NonNullable<ChatMessage['images']> }
 
 // ── 单条消息 ──
 
-function Bubble({ message, agentName, userCallsign, onDebug, onOmniDebug }: {
+function Bubble({ message, agentName, userCallsign, onDebug, onOmniDebug, onResend, onRetry }: {
   message: ChatMessage
   agentName: string
   userCallsign: string
   onDebug?: () => void
   onOmniDebug?: () => void
+  onResend?: () => void
+  onRetry?: () => void
 }) {
   // 压缩提示：和工具调用同样的一行，点开看摘要
   if (message.role === 'system' && message.summary) {
@@ -1044,9 +1055,9 @@ function Bubble({ message, agentName, userCallsign, onDebug, onOmniDebug }: {
   // 工具调用：单独一行，点开看参数和结果
   if (message.role === 'system' && message.tool) return <ToolCallRow call={message.tool} />
 
-  // 系统消息：一行等宽小字，不抢眼
+  // 系统消息：一行等宽小字，不抢眼。报错的那行下面放「重试」（只放在最后一次回话之后的最后一行上）和复制
   if (message.role === 'system') {
-    const isErr = message.content.startsWith('错误')
+    const isErr = isErrorRow(message)
     return (
       <div style={{
         fontFamily: theme.fontMono,
@@ -1058,6 +1069,17 @@ function Bubble({ message, agentName, userCallsign, onDebug, onOmniDebug }: {
         opacity: isErr ? 1 : 0.85,
       }}>
         {message.content}
+        {isErr && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: 4 }}>
+            {onRetry && (
+              <button type="button" className="ui-icon-btn" onClick={onRetry} style={labeledBtn(ti.led)}>
+                <RotateCcw size={11} />
+                重试
+              </button>
+            )}
+            <CopyBtn text={message.content} size={11} />
+          </div>
+        )}
       </div>
     )
   }
@@ -1067,7 +1089,7 @@ function Bubble({ message, agentName, userCallsign, onDebug, onOmniDebug }: {
   // 主人语音：一个下沉槽里装语音条 + 转写
   if (isUser && message.audioUrl) {
     return (
-      <div data-msg-ts={message.timestamp} style={{ animation: 'fadeSlideIn 0.2s ease' }}>
+      <div className="msg-item" data-msg-ts={message.timestamp} style={{ animation: 'fadeSlideIn 0.2s ease' }}>
         <MsgMeta label={userCallsign} ts={message.timestamp} align="right" />
         <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
           <div className="ti-well" style={{ maxWidth: '88%', padding: '8px 12px 9px' }}>
@@ -1087,6 +1109,7 @@ function Bubble({ message, agentName, userCallsign, onDebug, onOmniDebug }: {
             )}
           </div>
         </div>
+        <BubbleActions text={message.transcript ?? ''} align="right" onResend={message.transcript ? onResend : undefined} />
       </div>
     )
   }
@@ -1094,7 +1117,7 @@ function Bubble({ message, agentName, userCallsign, onDebug, onOmniDebug }: {
   // 主人文字（含边说边出的中间结果）：右侧下沉槽
   if (isUser) {
     return (
-      <div data-msg-ts={message.timestamp} style={{ animation: 'fadeSlideIn 0.2s ease', opacity: message.queued ? 0.55 : 1 }}>
+      <div className="msg-item" data-msg-ts={message.timestamp} style={{ animation: 'fadeSlideIn 0.2s ease', opacity: message.queued ? 0.55 : 1 }}>
         <MsgMeta label={message.queued ? `${userCallsign} · 排队中` : userCallsign} ts={message.timestamp} align="right" />
         <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
           <div className="ti-well" style={{
@@ -1110,13 +1133,14 @@ function Bubble({ message, agentName, userCallsign, onDebug, onOmniDebug }: {
             {message.content}
           </div>
         </div>
+        {!message.queued && <BubbleActions text={message.content} align="right" onResend={onResend} />}
       </div>
     )
   }
 
   // Fairy：文字直接落在钛板上
   return (
-    <div data-msg-ts={message.timestamp} style={{ animation: 'fadeSlideIn 0.2s ease' }}>
+    <div className="msg-item" data-msg-ts={message.timestamp} style={{ animation: 'fadeSlideIn 0.2s ease' }}>
       <MsgMeta
         label={agentName}
         ts={message.timestamp}
@@ -1154,6 +1178,56 @@ function Bubble({ message, agentName, userCallsign, onDebug, onOmniDebug }: {
         <div className="ti-well" style={{ display: 'inline-block', marginTop: 8, padding: '7px 12px 7px 8px' }}>
           <AudioBubble audioUrl={message.audioUrl} />
         </div>
+      )}
+      <BubbleActions text={message.content} align="left" />
+    </div>
+  )
+}
+
+// ── 气泡下面的一排小键：复制、重新发送 ──
+// 平时收着，鼠标停在这条消息上、或者用 Tab 移到键上时才出来（.msg-actions，index.css）
+
+const COPIED_MS = 1200
+
+function labeledBtn(color: string): React.CSSProperties {
+  return {
+    display: 'inline-flex', alignItems: 'center', gap: 4,
+    background: 'none', border: 'none', cursor: 'pointer',
+    padding: '1px 5px', borderRadius: 4,
+    fontFamily: theme.fontMono, fontSize: 11, color,
+  }
+}
+
+function CopyBtn({ text, size }: { text: string; size: number }) {
+  const [copied, setCopied] = useState(false)
+  const timer = useRef<number | null>(null)
+  useEffect(() => () => { if (timer.current !== null) window.clearTimeout(timer.current) }, [])
+  const copy = () => {
+    navigator.clipboard.writeText(text).then(() => {
+      setCopied(true)
+      if (timer.current !== null) window.clearTimeout(timer.current)
+      timer.current = window.setTimeout(() => setCopied(false), COPIED_MS)
+    }).catch((e) => console.warn('[Chat] 复制失败:', e))
+  }
+  return (
+    <MetaIconBtn tip={copied ? '已复制' : '复制'} onClick={copy}>
+      {copied ? <Check size={size} color={ti.ok} /> : <Copy size={size} />}
+    </MetaIconBtn>
+  )
+}
+
+function BubbleActions({ text, align, onResend }: { text: string; align: 'left' | 'right'; onResend?: () => void }) {
+  if (!text.trim() && !onResend) return null
+  return (
+    <div className="msg-actions" style={{
+      display: 'flex', alignItems: 'center', gap: 4, marginTop: 4,
+      justifyContent: align === 'right' ? 'flex-end' : 'flex-start',
+    }}>
+      {text.trim() && <CopyBtn text={text} size={13} />}
+      {onResend && (
+        <MetaIconBtn tip="重新发送" onClick={onResend}>
+          <RotateCcw size={13} />
+        </MetaIconBtn>
       )}
     </div>
   )

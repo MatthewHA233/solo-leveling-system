@@ -141,6 +141,10 @@ body.has-app-shell *:not(.allow-glow, .allow-glow *, .ti-led) {
 /* 顶栏日期等文字按钮：悬停提亮 */
 .ui-icon-btn:hover:not(:disabled) { color: #E4E0DA !important; background: rgba(255,255,255,0.05) !important; }
 
+/* 聊天气泡下面的复制 / 重新发送（ChatPanel.tsx BubbleActions）：平时收着，鼠标停在这条消息上、或 Tab 移到键上时才出来 */
+.msg-actions { opacity: 0; transition: opacity 0.15s ease; }
+.msg-item:hover .msg-actions, .msg-actions:focus-within { opacity: 1; }
+
 /* ── 通讯栏的摆法（components/chat-dock.tsx）：停靠 / 浮成对话框 / 收起 ── */
 /* 两颗摆法键和朗读键同一排、同一个样子（.ti-key）：排在朗读键前面。找不到那一排时才用 .chat-dock-keys 自己浮着 */
 .chat-dock-key { width: 30px; height: 30px; order: -1; flex-shrink: 0; }
