@@ -103,6 +103,12 @@ function Section({ title, text, maxHeight, prose = false }: { title: string; tex
   )
 }
 
+/**
+ * 一行的外框。flexShrink 0：聊天栏是可滚动的纵向 flex，带 overflow hidden 的子项最小能被压到 0 高，
+ * 不写的话消息一多、超出聊天栏，这些行就被挤没了（只剩一片空白）
+ */
+const rowShellBox: CSSProperties = { margin: '1px 0', borderRadius: 5, overflow: 'hidden', flexShrink: 0 }
+
 /** 窄槽里的那一行：状态灯 + 图标 + 名字 + 说明 + 右边一小段 + 箭头。工具调用和上下文整理共用 */
 function RowShell({ color, glow, pulse, icon, label, summary, side, sideColor, trailing, expanded, title, onClick, children }: {
   color: string
@@ -121,7 +127,7 @@ function RowShell({ color, glow, pulse, icon, label, summary, side, sideColor, t
   children?: ReactNode
 }) {
   return (
-    <div className="ti-well" style={{ margin: '1px 0', borderRadius: 5, overflow: 'hidden' }}>
+    <div className="ti-well" style={rowShellBox}>
       <button
         type="button"
         aria-expanded={trailing ? undefined : expanded}
