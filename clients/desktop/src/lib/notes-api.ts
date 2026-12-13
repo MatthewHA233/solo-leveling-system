@@ -358,6 +358,30 @@ export async function uploadNoteAsset(file: File, pageId: string | null): Promis
   return { url: r.url, name: r.name, originalName: r.original_name, mime: r.mime, size: r.size }
 }
 
+/** 从网上取来的图：附件 + 它是从哪来的 */
+export interface WebImageAsset extends NoteAsset {
+  readonly imageUrl: string
+  /** 给的是网页时：网页地址、标题、图是按哪条规则找到的（og:image 之类） */
+  readonly pageUrl: string | null
+  readonly pageTitle: string | null
+  readonly foundBy: string | null
+  readonly width: number | null
+  readonly height: number | null
+}
+
+/** 给一个图片地址或网页地址，后端下下来存成附件（网页取它的主图，见 notes_web_image.rs） */
+export async function fetchWebImage(url: string, pageId: string | null): Promise<WebImageAsset> {
+  const r = await call<RawAsset & {
+    image_url: string; page_url: string | null; page_title: string | null; found_by: string | null
+    width: number | null; height: number | null
+  }>(`${NOTES}/assets/from-url`, jsonInit('POST', { url, page_id: pageId }))
+  return {
+    url: r.url, name: r.name, originalName: r.original_name, mime: r.mime, size: r.size,
+    imageUrl: r.image_url, pageUrl: r.page_url, pageTitle: r.page_title, foundBy: r.found_by,
+    width: r.width, height: r.height,
+  }
+}
+
 /** 正文里的 note-asset://xxx → 能直接显示的 HTTP 地址；别的地址原样返回 */
 export function resolveNoteAssetUrl(url: string): string {
   if (!url.startsWith(ASSET_SCHEME)) return url

@@ -6,6 +6,7 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { EyeOff, FileText, Plus, X } from 'lucide-react'
+import PageIcon from './PageIcon'
 import { clearMentionMutes, fetchAnchorMentions, muteMention, updateNotePage, type Mention, type MentionList } from '../../lib/notes-api'
 import AnchorWordText from './AnchorWordText'
 import MentionCite from './MentionCite'
@@ -182,7 +183,7 @@ export default function AnchorMentions({ anchorId, title, aliases: initialAliase
         return (
           <div key={g.pageId} className="nt-bl-group">
             <button type="button" className="nt-bl-page" onClick={() => openNotePage(g.pageId)}>
-              <span className="nt-crumb-icon">{g.icon ?? <FileText size={12} />}</span>
+              <span className="nt-crumb-icon"><PageIcon icon={g.icon} fallback={<FileText size={12} />} /></span>
               <span className="nt-bl-page-title">{pageTitle({ title: g.title })}</span>
               <span className="nt-count">{g.items.length}</span>
               <span className="nt-mention-kind">{KIND_LABEL[g.kind] ?? ''} · {formatNoteTime(g.updatedAt)}</span>

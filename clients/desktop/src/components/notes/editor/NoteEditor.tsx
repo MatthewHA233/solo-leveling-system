@@ -13,13 +13,15 @@ import { zh } from '@blocknote/core/locales'
 import { syntaxHighlighter } from '@blocknote/code-block'
 import { BlockNoteView } from '@blocknote/mantine'
 import {
-  FormattingToolbar, FormattingToolbarController, getDefaultReactSlashMenuItems, getFormattingToolbarItems,
+  FilePanelController, FormattingToolbar, FormattingToolbarController, getDefaultReactSlashMenuItems, getFormattingToolbarItems,
   SideMenuController, SuggestionMenuController, useBlockNoteEditor, useComponentsContext, useCreateBlockNote, useEditorState,
   type DefaultReactSuggestionItem,
 } from '@blocknote/react'
 import { CircleHelp, Columns2, Columns3, Columns4, Eraser, FilePlus2, FileText, Hash, Lightbulb, MessageSquareQuote, Plus, Quote } from 'lucide-react'
 import { fetchNotePage, resolveNoteAssetUrl, updateNotePage, uploadNoteAsset, type NotePageMeta } from '../../../lib/notes-api'
 import MoveToPicker from '../MoveToPicker'
+import { makeImageFilePanel } from './ImageFilePanel'
+import PageIcon from '../PageIcon'
 import { ancestorsOf, blocksToText, pageTitle } from '../note-model'
 import { guardSuggestionScroll } from './suggestion-scroll-guard'
 import { announceIndexChanged, getNotePagesMap, openNotePage, setBlockDropHandler } from '../notes-store'
@@ -101,6 +103,9 @@ export default function NoteEditor({ pageId, pageKind, initialContent, readOnly,
     onReady(editor)
     return () => onReady(null)
   }, [editor, onReady])
+
+  // 图片块的上传面板（ImageFilePanel.tsx）：组件要稳定，换页才换
+  const imageFilePanel = useMemo(() => makeImageFilePanel(pageId), [pageId])
 
   // 提示菜单的滚动闸（见 suggestion-scroll-guard.ts）：编辑器挂上页面以后才有插件视图
   useEffect(() => {
@@ -207,7 +212,7 @@ export default function NoteEditor({ pageId, pageKind, initialContent, readOnly,
       title: pageTitle(p),
       subtext: ancestorsOf(p.id, pages).map((a) => pageTitle(a)).join(' / ') || undefined,
       group: '链接到页面',
-      icon: p.icon ? <span className="nt-suggest-emoji">{p.icon}</span> : <FileText size={16} />,
+      icon: p.icon ? <span className="nt-suggest-emoji"><PageIcon icon={p.icon} /></span> : <FileText size={16} />,
       onItemClick: () => insertMention(p.id),
     }))
     if (q) {
@@ -255,7 +260,7 @@ export default function NoteEditor({ pageId, pageKind, initialContent, readOnly,
       title: `#${pageTitle(p)}`,  // 菜单是文字外面：带 #，一眼看出是锚点
       subtext: ancestorsOf(p.id, pages).map((a) => pageTitle(a)).join(' / ') || undefined,
       group: '锚点',
-      icon: p.icon ? <span className="nt-suggest-emoji">{p.icon}</span> : <Hash size={16} />,
+      icon: p.icon ? <span className="nt-suggest-emoji"><PageIcon icon={p.icon} /></span> : <Hash size={16} />,
       onItemClick: () => insertRef(p.id, pageTitle(p)),
     }))
     const exact = anchors.some((p) => pageTitle(p).toLowerCase() === q)
@@ -413,10 +418,12 @@ export default function NoteEditor({ pageId, pageKind, initialContent, readOnly,
           slashMenu={false}
           sideMenu={false}
           formattingToolbar={false}
+          filePanel={false}
           onChange={onChange}
           className="nt-editor"
         >
           <SideMenuController sideMenu={NoteSideMenu} />
+          <FilePanelController filePanel={imageFilePanel} />
           <SuggestionMenuController triggerCharacter="/" getItems={getSlashItems} />
           <SuggestionMenuController triggerCharacter={CJK_SLASH} getItems={getSlashItems} shouldOpen={isEmptyLine} />
           <SuggestionMenuController triggerCharacter="@" getItems={getMentionItems} />

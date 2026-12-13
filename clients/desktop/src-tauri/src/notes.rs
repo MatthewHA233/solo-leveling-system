@@ -562,7 +562,7 @@ pub fn guess_mime(name: &str) -> &'static str {
     }
 }
 
-/// 找出「所属页面已经不在了、正文里也没人再引用」的附件，删记录，返回要删的文件名
+/// 找出「所属页面已经不在了、正文 / 封面 / 图标里也没人再引用」的附件，删记录，返回要删的文件名
 fn collect_orphan_assets(conn: &Connection) -> Result<Vec<String>, String> {
     let candidates: Vec<String> = {
         let mut stmt = conn.prepare(
@@ -575,8 +575,8 @@ fn collect_orphan_assets(conn: &Connection) -> Result<Vec<String>, String> {
     let mut doomed = Vec::new();
     for name in candidates {
         let still_used: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM note_pages WHERE instr(content, ?) > 0 OR instr(COALESCE(cover, ''), ?) > 0)",
-            params![&name, &name],
+            "SELECT EXISTS(SELECT 1 FROM note_pages WHERE instr(content, ?) > 0 OR instr(COALESCE(cover, ''), ?) > 0 OR instr(COALESCE(icon, ''), ?) > 0)",
+            params![&name, &name, &name],
             |row| row.get(0),
         ).unwrap_or(true);
         if !still_used {

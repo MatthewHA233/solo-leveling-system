@@ -13,6 +13,8 @@ mod notes_index;
 mod notes_loose;
 mod notes_md;
 mod notes_vault;
+mod notes_web_image;
+mod video_frame;
 mod jev;
 mod islands;
 mod day_plan;
@@ -2142,6 +2144,7 @@ pub fn run() {
             delete_bili_download,
             set_bili_favorite,
             ocr::extract_video_frames,
+            video_frame::capture_video_frame,
             ocr::grab_video_frame,
             ocr::qwen_vl_ocr,
             transcribe_queue::enqueue_transcribe,

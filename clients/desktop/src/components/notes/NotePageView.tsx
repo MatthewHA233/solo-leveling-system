@@ -9,6 +9,7 @@
 import { Component, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { mapViewId } from './anchor-domains'
 import { ChevronRight, FileText, Hash, ImagePlus, Link2, Maximize2, MoreHorizontal, Network, PanelRightClose, PanelRightOpen, PenLine, Plus, RotateCcw, Smile, Star, Trash2, Unlink, Upload, X } from 'lucide-react'
+import PageIcon from './PageIcon'
 import { fetchContextFeed } from '../../lib/local-api'
 import {
   fetchAnchorSentences, fetchNotePage, updateNotePage, uploadNoteAsset,
@@ -302,14 +303,14 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
             return
           }
           window.dispatchEvent(new CustomEvent('solevup:transcript-play', {
-            detail: { refPath: video.ref_path, title: video.title ?? '', sec },
+            detail: { refPath: video.ref_path, title: video.title ?? '', sec, pageId },
           }))
         })
         .catch((err: unknown) => treeRef.current.reportError(`播放失败：${err instanceof Error ? err.message : String(err)}`))
     }
     window.addEventListener(NOTES_TRANSCRIPT_SEEK_EVENT, onSeek)
     return () => window.removeEventListener(NOTES_TRANSCRIPT_SEEK_EVENT, onSeek)
-  }, [kind, sourceKind, sourceId])
+  }, [pageId, kind, sourceKind, sourceId])
 
   // 跳到某一块：等编辑器把那一块画出来（最多等 2 秒），滚过去，在它上面盖一层亮一下。
   // 不直接给那一块加标记：正文的 DOM 归编辑器管，加上去的属性会被它改回去
@@ -571,14 +572,14 @@ function PageTopBar(props: {
         {props.crumbs.map((c) => (
           <span key={c.id} className="nt-crumb-wrap">
             <button type="button" className="nt-crumb" onClick={() => openNotePage(c.id)}>
-              <span className="nt-crumb-icon">{c.icon ?? <FileText size={12} />}</span>
+              <span className="nt-crumb-icon"><PageIcon icon={c.icon} fallback={<FileText size={12} />} /></span>
               <span className="nt-crumb-title">{c.title}</span>
             </button>
             <ChevronRight size={12} className="nt-crumb-sep" />
           </span>
         ))}
         <span className="nt-crumb" data-current="1">
-          <span className="nt-crumb-icon">{props.current.icon ?? <FileText size={12} />}</span>
+          <span className="nt-crumb-icon"><PageIcon icon={props.current.icon} fallback={<FileText size={12} />} /></span>
           <span className="nt-crumb-title">{props.current.title}</span>
         </span>
         {props.mapId && (
@@ -753,7 +754,7 @@ function ThoughtContextRow({ pageId, contextId, readOnly, onLink }: {
       {context ? (
         <>
           <button type="button" className="nt-context-chip" onClick={() => openNotePage(context.id)}>
-            <span className="nt-crumb-icon">{context.icon ?? <FileText size={12} />}</span>
+            <span className="nt-crumb-icon"><PageIcon icon={context.icon} fallback={<FileText size={12} />} /></span>
             {pageTitle(context)}
           </button>
           {!readOnly && (
@@ -820,7 +821,7 @@ function PageHeading({ pageId, icon, hasCover, title, readOnly, onIcon, onAddCov
       {icon && (
         <button type="button" className="nt-page-icon" disabled={readOnly}
           onClick={(e) => setPicker(e.currentTarget)}>
-          {icon}
+          <PageIcon icon={icon} />
         </button>
       )}
       {!readOnly && (
@@ -866,6 +867,8 @@ function PageHeading({ pageId, icon, hasCover, title, readOnly, onIcon, onAddCov
           onClose={() => setPicker(null)}
           onPick={(e) => onIcon(e)}
           onRemove={icon ? () => onIcon(null) : undefined}
+          imagePageId={pageId}
+          current={icon}
         />
       )}
     </div>

@@ -15,6 +15,7 @@
 import { useEffect, useMemo, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowUpRight, ChevronRight, ChevronsDownUp, ChevronsUpDown, CircleHelp, CopyPlus, CornerDownRight, FolderInput, FolderPlus, Hash, Minus, Network, PenLine, Plus, Scan, Search, Sprout, TextSearch, Trash2 } from 'lucide-react'
+import PageIcon from './PageIcon'
 import { fetchAnchorSentences, type AnchorSentence, type NotePageKind, type NotePageMeta } from '../../lib/notes-api'
 import { anchorsUnder, domainsByRecency, looseAnchors, mapViewId, type AnchorRefs } from './anchor-domains'
 import LoosePlacement from './LoosePlacement'
@@ -559,7 +560,7 @@ export default function DomainView(props: DomainViewProps) {
         >
           {/* 普通锚点前面不挂图标：整张图每个结点一个 # 只是噪音。自己起了图标的、根、分身才画 */}
           {(shown.icon || isRoot || page.kind === 'alias') && (
-            <span className="dm-node-icon">{shown.icon ?? (isRoot ? <Network size={13} /> : <Hash size={12} />)}</span>
+            <span className="dm-node-icon"><PageIcon icon={shown.icon} fallback={isRoot ? <Network size={13} /> : <Hash size={12} />} /></span>
           )}
           {renaming === page.id ? (
             <input

@@ -13,6 +13,9 @@ export interface WebTool {
   execute(args: Record<string, unknown>): Promise<string>
 }
 
+/** 来源最多列几条（每条带一个很长的跳转链接） */
+const SOURCES_MAX = 6
+
 interface SearchResult {
   answer: string
   queries: string[]
@@ -59,7 +62,10 @@ const webSearchTool: WebTool = {
     if (!query) return '请给出要搜的事（query）'
     const r = await search(query)
     const searched = r.queries.length > 0 ? `\n\n搜了：${r.queries.join('；')}` : ''
-    const sources = r.sources.length > 0 ? `\n来源：${r.sources.map((s) => s.title || s.uri).join('、')}` : '\n（没有给出来源，可能没真的搜到，别全信）'
+    // 来源带地址：SetPageIcon 取图要网页地址（这些多半是 Google 的跳转链接，取图时会跟过去）
+    const sources = r.sources.length > 0
+      ? `\n来源：\n${r.sources.slice(0, SOURCES_MAX).map((s) => `- ${s.title || '（无标题）'} ${s.uri}`).join('\n')}`
+      : '\n（没有给出来源，可能没真的搜到，别全信）'
     return `${r.answer.trim() || '（没有回答）'}${searched}${sources}`
   },
 }

@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import { ArrowUpRight, FileText, FileX } from 'lucide-react'
+import PageIcon from '../PageIcon'
 import EmojiPicker from '../EmojiPicker'
 import { pageTitle } from '../note-model'
 import { openNotePage, useNotePagesMap } from '../notes-store'
@@ -75,7 +76,7 @@ export function PageLinkView({ pageId }: { readonly pageId: string }) {
       onClick={() => openNotePage(pageId)}
       onKeyDown={(e) => { if (e.key === 'Enter') openNotePage(pageId) }}
     >
-      <span className="nt-pagelink-icon">{meta.icon ?? <FileText size={16} />}</span>
+      <span className="nt-pagelink-icon"><PageIcon icon={meta.icon} fallback={<FileText size={16} />} /></span>
       <span className="nt-pagelink-title">{pageTitle(meta)}</span>
       <ArrowUpRight size={13} className="nt-pagelink-arrow" />
     </div>
@@ -90,7 +91,7 @@ export function MentionChip({ pageId }: { readonly pageId: string }) {
       data-missing={meta ? undefined : '1'}
       onClick={() => { if (meta) openNotePage(pageId) }}
     >
-      <span className="nt-mention-icon">{meta?.icon ?? '📄'}</span>
+      <span className="nt-mention-icon"><PageIcon icon={meta?.icon} fallback="📄" /></span>
       {meta ? pageTitle(meta) : '已删除的页面'}
     </span>
   )

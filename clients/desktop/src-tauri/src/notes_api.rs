@@ -13,6 +13,7 @@
 //   DELETE /api/notes/trash                 清空回收站
 //   GET    /api/notes/search?q=             全文搜索
 //   POST   /api/notes/assets?page_id=&name= 上传附件（请求体 = 文件原始字节）
+//   POST   /api/notes/assets/from-url       从网上取一张图存成附件（{ url, page_id }，网页取主图）
 //   GET    /api/notes/assets/{name}         读附件
 //   ── 锚点 ──
 //   GET    /api/notes/anchor-stats          每个锚点被引用了几处、里面有几条锚点句
@@ -67,6 +68,7 @@ use crate::notes_index::{
 };
 
 use crate::notes_vault::{VaultFile, VaultInfo, VaultScanReport, VaultWriteOutcome};
+use crate::notes_web_image::{fetch_web_image, FromUrlRequest, WebImage};
 
 type Db = Arc<Database>;
 
@@ -97,6 +99,7 @@ where
             // axum 默认请求体上限 2MB，截图 / 照片经常超，单独放宽到附件上限（再留 1MB 余量）
             post(upload_asset).layer(DefaultBodyLimit::max(NOTE_ASSET_MAX_BYTES + 1024 * 1024)),
         )
+        .route("/api/notes/assets/from-url", post(asset_from_url))
         .route("/api/notes/assets/{name}", get(get_asset))
         .route("/api/notes/anchor-stats", get(anchor_stats))
         .route("/api/notes/anchor-contexts", get(anchor_context_links))
@@ -216,6 +219,11 @@ async fn upload_asset(
         .unwrap_or("")
         .to_string();
     reply(db.notes_save_asset(query.page_id, &query.name, &mime, &body).await)
+}
+
+/// 从网上取一张图存成附件：图片地址直接下，网页取主图（notes_web_image.rs）
+async fn asset_from_url(State(db): State<Db>, Json(body): Json<FromUrlRequest>) -> Json<ApiResponse<WebImage>> {
+    reply(fetch_web_image(&db, &body.url, body.page_id).await)
 }
 
 async fn get_asset(State(db): State<Db>, Path(name): Path<String>) -> Response {

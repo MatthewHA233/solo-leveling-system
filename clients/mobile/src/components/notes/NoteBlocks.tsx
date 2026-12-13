@@ -10,6 +10,7 @@ import { memo, useEffect, useState, type ReactNode } from 'react'
 import { Image, Linking, Pressable, ScrollView, StyleSheet, Text, View, type TextStyle } from 'react-native'
 import { fonts, theme } from '../../theme'
 import { noteAssetSource } from '../../lib/notes-api'
+import { iconText } from '../../lib/notes/page-icon'
 import { inlineItems, isEditableBlock, type NoteBlock } from './block-ops'
 import {
   ANCHOR_HOLLOW_BG,
@@ -355,7 +356,7 @@ function BlockBody({ block, ctx, number }: { block: NoteBlock; ctx: BlockCtx; nu
       const pageId = str(p.pageId)
       return (
         <Pressable style={styles.pageLink} onPress={() => pageId && ctx.openPage(pageId)}>
-          <Text style={styles.pageLinkIcon}>{ctx.iconOf(pageId) || '📄'}</Text>
+          <Text style={styles.pageLinkIcon}>{iconText(ctx.iconOf(pageId)) || '📄'}</Text>
           <Text style={styles.pageLinkText} numberOfLines={1}>{ctx.titleOf(pageId) || '找不到的页面'}</Text>
           <Text style={styles.faint}>↗</Text>
         </Pressable>

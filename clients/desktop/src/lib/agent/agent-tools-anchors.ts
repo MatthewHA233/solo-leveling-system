@@ -12,6 +12,7 @@
 import { buildAnchors, linkInText, type AnchorInput, type AnchorOutcome, type SentenceInput, type SourceSpot } from '../../components/notes/anchor-build'
 import { toOutline, type OutlineNode } from '../../components/notes/anchor-outline'
 import { replaceInPage } from '../../components/notes/page-replace'
+import { isImageIcon } from '../../components/notes/page-icon'
 import { announcePageReplaced, announcePagesChanged } from '../../components/notes/notes-store'
 import { fetchNotePage, fetchNotePages, moveNotePage, updateNotePage, type NotePageMeta } from '../notes-api'
 import type { ToolDefinition } from '../llm/types'
@@ -186,7 +187,8 @@ async function treeLines(anchor: NotePageMeta, pages: readonly NotePageMeta[], p
   budget.left -= 1
   const page = await fetchNotePage(anchor.id)
   const also = page.aliases.length > 0 ? ` 也叫：${page.aliases.join('、')}` : ''
-  const lines = [`${pad}#${anchor.title}（anchor_id ${anchor.id}）${also}`, ...outlineLines(toOutline(page.content as never), `${pad}    `)]
+  const icon = !anchor.icon ? '' : isImageIcon(anchor.icon) ? ' 图标：图片' : ` 图标：${anchor.icon}`
+  const lines = [`${pad}#${anchor.title}（anchor_id ${anchor.id}）${also}${icon}`, ...outlineLines(toOutline(page.content as never), `${pad}    `)]
   const kids = pages.filter((p) => p.parentId === anchor.id && isAnchor(p)).sort((a, b) => a.sortOrder - b.sortOrder)
   for (const k of kids) lines.push(...await treeLines(k, pages, `${pad}  `, budget))
   return lines

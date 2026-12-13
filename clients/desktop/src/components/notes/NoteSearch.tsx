@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { FileText, Search } from 'lucide-react'
+import PageIcon from './PageIcon'
 import { searchNotes, type NotePageMeta, type NoteSearchHit } from '../../lib/notes-api'
 import { ancestorsOf, formatNoteTime, pageTitle, type PageIndex } from './note-model'
 
@@ -101,7 +102,7 @@ export default function NoteSearch({ index, onOpen, onClose }: {
                 onMouseEnter={() => setActive(i)}
                 onClick={() => open(row.meta.id)}
               >
-                <span className="nt-search-icon">{row.meta.icon ?? <FileText size={15} />}</span>
+                <span className="nt-search-icon"><PageIcon icon={row.meta.icon} fallback={<FileText size={15} />} /></span>
                 <span className="nt-search-text">
                   <span className="nt-search-title"><Highlight text={pageTitle(row.meta)} query={q} /></span>
                   {row.snippet && <span className="nt-search-snippet"><Highlight text={row.snippet} query={q} /></span>}

@@ -19,6 +19,7 @@ import {
 import { listNumbers, NoteBlockView, type BlockCtx } from './NoteBlocks'
 import { ancestorsOf, formatNoteTime, pageTitle, clipAround } from './note-model'
 import { SENTENCE_CATEGORY_COLOR, SENTENCE_CATEGORY_LABEL, asSentenceCategory, type SentenceCategory } from './note-visuals'
+import { iconText } from '../../lib/notes/page-icon'
 
 export interface NotePageViewProps {
   readonly pageId: string
@@ -165,7 +166,7 @@ export default function NotePageView({ pageId, blockId, onBack, onOpenPage }: No
     <View style={styles.head}>
       {!!crumbs && <Text style={styles.crumbs} numberOfLines={1}>{crumbs}</Text>}
       <View style={styles.titleRow}>
-        {!!meta.icon && <Text style={styles.icon}>{meta.icon}</Text>}
+        {!!meta.icon && <Text style={styles.icon}>{iconText(meta.icon)}</Text>}
         <Text style={styles.title}>{pageTitle(meta)}</Text>
       </View>
       <Text style={styles.metaLine} numberOfLines={1}>{`${kindLabel(meta)} · ${formatNoteTime(meta.updatedAt)}`}</Text>
@@ -206,7 +207,7 @@ export default function NotePageView({ pageId, blockId, onBack, onOpenPage }: No
             const from = byId.get(r.pageId)
             return (
               <Pressable key={`${r.pageId}:${r.blockId}:${i}`} style={styles.refRow} onPress={() => onOpenPage(r.pageId, r.blockId)}>
-                <Text style={styles.refPage} numberOfLines={1}>{`${from?.icon ?? '📄'} ${pageTitle(from)}`}</Text>
+                <Text style={styles.refPage} numberOfLines={1}>{`${iconText(from?.icon) ?? '📄'} ${pageTitle(from)}`}</Text>
                 <Text style={styles.refText} numberOfLines={3}>{clipAround(r.blockText, r.word, 120) || '（这一块没有字）'}</Text>
               </Pressable>
             )

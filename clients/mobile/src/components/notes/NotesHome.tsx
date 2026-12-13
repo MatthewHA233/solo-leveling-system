@@ -16,6 +16,7 @@ import type { ThoughtCard } from '../../lib/notes-api'
 import { domainsByRecency, looseAnchors, recentAnchors, anchorsUnder } from './anchor-domains'
 import { formatNoteTime, pageTitle } from './note-model'
 import { asSentenceCategory, SENTENCE_CATEGORY_COLOR, SENTENCE_CATEGORY_LABEL, THOUGHT_INK } from './note-visuals'
+import { iconText } from '../../lib/notes/page-icon'
 
 type Tab = 'thoughts' | 'anchors' | 'pages' | 'contexts'
 
@@ -321,7 +322,7 @@ function PageTree({ parentId, depth, snap, onOpen }: {
                 <Text style={styles.caretText}>{hasKids ? (expanded ? '▾' : '▸') : ''}</Text>
               </Pressable>
               <Pressable style={styles.treeMain} onPress={() => onOpen(p.id)}>
-                <Text style={styles.treeText} numberOfLines={1}>{`${p.icon ?? '📄'}  ${pageTitle(p)}`}</Text>
+                <Text style={styles.treeText} numberOfLines={1}>{`${iconText(p.icon) ?? '📄'}  ${pageTitle(p)}`}</Text>
               </Pressable>
             </View>
             {expanded && <PageTree parentId={p.id} depth={depth + 1} snap={snap} onOpen={onOpen} />}
@@ -345,7 +346,7 @@ function PagesTab({ onOpenPage, refreshing, onRefresh }: NotesHomeProps & { refr
           <Text style={styles.sectionTitle}>收藏</Text>
           {favorites.map((p) => (
             <Pressable key={p.id} style={styles.plainRow} onPress={() => onOpenPage(p.id)}>
-              <Text style={styles.treeText} numberOfLines={1}>{`${p.icon ?? '📄'}  ${pageTitle(p)}`}</Text>
+              <Text style={styles.treeText} numberOfLines={1}>{`${iconText(p.icon) ?? '📄'}  ${pageTitle(p)}`}</Text>
             </Pressable>
           ))}
         </>
@@ -404,7 +405,7 @@ function ContextsTab({ onOpenPage, refreshing, onRefresh }: NotesHomeProps & { r
         ? <Text style={styles.sectionTitle}>{item.title}</Text>
         : (
           <Pressable style={styles.contextRow} onPress={() => onOpenPage(item.meta.id)}>
-            <Text style={styles.treeText} numberOfLines={2}>{`${item.meta.icon ?? '📄'}  ${pageTitle(item.meta)}`}</Text>
+            <Text style={styles.treeText} numberOfLines={2}>{`${iconText(item.meta.icon) ?? '📄'}  ${pageTitle(item.meta)}`}</Text>
             <Text style={styles.contextSub} numberOfLines={1}>
               {[
                 item.meta.sourceKind === 'ai-doc' ? item.meta.sourceId : formatNoteTime(item.meta.createdAt),
@@ -451,7 +452,7 @@ function SearchPanel({ onOpenPage }: NotesHomeProps) {
         keyboardShouldPersistTaps="handled"
         renderItem={({ item }) => (
           <Pressable style={styles.contextRow} onPress={() => onOpenPage(item.meta.id)}>
-            <Text style={styles.treeText} numberOfLines={1}>{`${item.meta.icon ?? '📄'}  ${pageTitle(item.meta)}`}</Text>
+            <Text style={styles.treeText} numberOfLines={1}>{`${iconText(item.meta.icon) ?? '📄'}  ${pageTitle(item.meta)}`}</Text>
             {!!item.snippet && <Text style={styles.contextSub} numberOfLines={2}>{item.snippet}</Text>}
           </Pressable>
         )}

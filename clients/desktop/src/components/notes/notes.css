@@ -1993,3 +1993,96 @@ body.dm-dragging, body.dm-dragging * { cursor: grabbing !important; user-select:
 .dm-node[data-kind="sentence"][data-drop]::before {
   left: 5px; right: auto; top: 10px; bottom: auto; width: 4px; height: 4px; border-radius: 50%; background: var(--cat, #8B8B8B); box-shadow: none;
 }
+
+/* ── 图片图标（PageIcon.tsx）：按所在位置的字号定大小，裁成方块 ── */
+.nt-icon-img {
+  width: 1.15em; height: 1.15em; flex-shrink: 0;
+  object-fit: cover; border-radius: 0.2em;
+  vertical-align: -0.2em;
+  background: rgba(255, 255, 255, 0.04);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+}
+.nt-page-icon .nt-icon-img { border-radius: 10px; }
+/* 树状图里的头像要看得清：结点高 24，头像 20 */
+.dm-node-icon:has(> .nt-icon-img) { opacity: 1; font-size: 17px; }
+.dm-node[data-root="1"] .dm-node-icon:has(> .nt-icon-img) { font-size: 22px; }
+
+/* ── 上传图片的那一块（ImageDropZone.tsx）：一个凹槽 + 地址栏 ── */
+.nt-drop { display: flex; flex-direction: column; gap: 8px; padding: 2px 4px 4px; }
+.nt-drop-well {
+  position: relative; overflow: hidden;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+  height: 132px; padding: 0 12px;
+  border: none; border-radius: 7px; cursor: pointer;
+  color: var(--ti-text-muted); font-family: inherit;
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(255, 255, 255, 0.035), transparent 70%),
+    var(--ti-well);
+  box-shadow: inset 0 1px 5px rgba(0, 0, 0, 0.95), inset 0 0 0 1px rgba(0, 0, 0, 0.6), 0 1px 0 rgba(255, 255, 255, 0.1);
+  transition: box-shadow 0.15s, color 0.15s;
+}
+/* 槽底一圈细点阵：放图的地方 */
+.nt-drop-well::before {
+  content: ''; position: absolute; inset: 7px; border-radius: 5px; pointer-events: none;
+  background-image: radial-gradient(circle, rgba(255, 255, 255, 0.11) 0.7px, transparent 1px);
+  background-size: 7px 7px;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor; mask-composite: exclude;
+  padding: 1.5px;
+  opacity: 0.9;
+}
+.nt-drop[data-size="compact"] .nt-drop-well { height: 104px; }
+.nt-drop-well:hover:not(:disabled) { color: var(--ti-text-dim); }
+.nt-drop-well:hover:not(:disabled) .nt-drop-icon { color: var(--ti-led); }
+.nt-drop-well[data-over="1"] {
+  color: var(--ti-text);
+  box-shadow: inset 0 1px 5px rgba(0, 0, 0, 0.95), inset 0 0 0 1px rgba(255, 138, 76, 0.75), inset 0 0 24px rgba(255, 130, 60, 0.12), 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+.nt-drop-well[data-over="1"] .nt-drop-icon { color: var(--ti-led-hi); filter: drop-shadow(0 0 6px var(--ti-led-glow)); }
+.nt-drop-well:disabled { cursor: progress; }
+.nt-drop-icon { display: inline-flex; color: var(--ti-text-faint); transition: color 0.15s; }
+.nt-drop-text { font-size: 12.5px; font-weight: 700; letter-spacing: 0.04em; }
+.nt-drop-hint { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--ti-text-faint); }
+.nt-drop-hint kbd {
+  display: inline-flex; align-items: center; height: 16px; padding: 0 4px; border-radius: 3px;
+  font: 700 10px var(--ti-font-mono); color: var(--ti-text-muted);
+  background: linear-gradient(180deg, #2E2C28, #201E1B);
+  box-shadow: 0 0 0 1px #080807, inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+.nt-drop-preview {
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+  opacity: 0.35; filter: saturate(0.6);
+}
+.nt-drop-status {
+  position: relative; display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12px; font-weight: 800; letter-spacing: 0.08em; color: var(--ti-led-hi);
+  text-shadow: 0 0 8px rgba(0, 0, 0, 0.9);
+}
+.nt-drop-scan {
+  position: absolute; left: 0; right: 0; height: 2px; top: 0;
+  background: linear-gradient(90deg, transparent, var(--ti-led), transparent);
+  box-shadow: 0 0 10px var(--ti-led-glow);
+  animation: ntDropScan 1.4s ease-in-out infinite alternate;
+}
+@keyframes ntDropScan { from { top: 4%; } to { top: 94%; } }
+.nt-spin { animation: ntSpin 0.9s linear infinite; }
+@keyframes ntSpin { to { transform: rotate(360deg); } }
+.nt-drop-url { display: flex; align-items: center; gap: 6px; }
+.nt-drop-url-icon { flex-shrink: 0; color: var(--ti-text-faint); }
+.nt-drop-url .nt-inline-input { height: 26px; box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.95), 0 1px 0 rgba(255, 255, 255, 0.08); }
+.nt-drop-url .nt-inline-input:focus { box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.95), 0 0 0 1px rgba(255, 138, 76, 0.55); }
+.nt-drop-url .nt-mini-key { height: 26px; flex-shrink: 0; }
+
+/* 图标选择器顶上的两页：表情 / 图片 */
+.nt-pick-tabs { display: inline-flex; gap: 2px; padding: 2px; border-radius: 6px; background: var(--ti-well); box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.95), 0 1px 0 rgba(255, 255, 255, 0.08); }
+.nt-pick-tab {
+  height: 22px; padding: 0 9px; border: none; border-radius: 4px; cursor: pointer;
+  background: transparent; color: var(--ti-text-faint); font: 700 11.5px inherit; font-family: inherit;
+}
+.nt-pick-tab:hover { color: var(--ti-text-dim); }
+.nt-pick-tab[data-on="1"] {
+  color: var(--ti-text);
+  background: linear-gradient(180deg, #3A3733, #26241F);
+  box-shadow: 0 0 0 1px #080807, inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+.nt-pick-note { padding: 2px 6px 4px; font-size: 11px; color: var(--ti-text-faint); line-height: 1.5; }

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { FileText, RotateCcw, Trash2, X } from 'lucide-react'
+import PageIcon from './PageIcon'
 import { fetchNoteTrash, type NotePageMeta } from '../../lib/notes-api'
 import Floating from './Floating'
 import { formatNoteTime, pageTitle } from './note-model'
@@ -57,7 +58,7 @@ export default function NoteTrash({ anchor, refreshKey, onOpen, onRestore, onPur
         )}
         {shown.map((p) => (
           <div key={p.id} className="nt-trash-row" onClick={() => onOpen(p.id)}>
-            <span className="nt-row-icon">{p.icon ?? <FileText size={13} />}</span>
+            <span className="nt-row-icon"><PageIcon icon={p.icon} fallback={<FileText size={13} />} /></span>
             <span className="nt-trash-text">
               <span className="nt-row-title">{pageTitle(p)}</span>
               <span className="nt-trash-time">删除于 {formatNoteTime(p.deletedAt)}</span>

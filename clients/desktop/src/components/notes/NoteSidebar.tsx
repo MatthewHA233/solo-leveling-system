@@ -10,6 +10,7 @@
 
 import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { ArrowUpRight, ChevronDown, ChevronRight, CopyPlus, FilePlus2, FileText, FolderPlus, Hash, History, LayoutGrid, Network, Library, MessageSquareQuote, MoreHorizontal, PenLine, Pin, Plus, Search, Star, StarOff, Trash2 } from 'lucide-react'
+import PageIcon from './PageIcon'
 import type { NotePageKind, NotePageMeta } from '../../lib/notes-api'
 import Tooltip from '../Tooltip'
 import { pageTitle, resolveDrop, zoneFromOffset, type DropZone } from './note-model'
@@ -200,7 +201,7 @@ export default function NoteSidebar(props: NoteSidebarProps) {
                 </button>
               )}
             </span>
-            <span className="nt-row-icon">{shown.icon ?? (asDomain ? <Network size={13} /> : shown.kind === 'anchor' ? <Hash size={13} /> : <FileText size={13} />)}</span>
+            <span className="nt-row-icon"><PageIcon icon={shown.icon} fallback={asDomain ? <Network size={13} /> : shown.kind === 'anchor' ? <Hash size={13} /> : <FileText size={13} />} /></span>
             {renaming === key ? (
               <input
                 autoFocus

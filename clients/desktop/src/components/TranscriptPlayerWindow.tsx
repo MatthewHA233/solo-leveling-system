@@ -9,12 +9,16 @@
 //     位置 + 尺寸存 localStorage，关闭/重启后记忆
 //   · 播放中持续广播 solevup:transcript-time { refPath, sec }，逐句视图点亮当前句
 //   · 解码复用 HudVideoPlayer（h264 自愈 + 39733 流式）
+//   · 标题栏的截图键：截这一秒的画面放进视频的语境页（components/notes/video-shot.ts）；
+//     从语境页点开的播放带着 pageId，别处点开的按视频去找语境页
 // ══════════════════════════════════════════════
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { X } from 'lucide-react'
-import { theme, tiSurface } from '../theme'
+import { Camera, LoaderCircle, X } from 'lucide-react'
+import { openNotePage } from './notes/notes-store'
+import { shootIntoContextPage } from './notes/video-shot'
+import { theme, ti, tiSurface } from '../theme'
 import HudVideoPlayer, { type HudVideoHandle } from './HudVideoPlayer'
 import Tooltip from './Tooltip'
 
@@ -32,8 +36,18 @@ export interface TranscriptPlayDetail {
   refPath?: string
   title?: string | null
   sec?: number | null
+  /** 从哪个语境页点开的（截图放进这一页） */
+  pageId?: string | null
   close?: boolean
 }
+
+/** 截图键的状态：正在截 / 截好了（点一下去那一页那一块）/ 出错 */
+type ShotState =
+  | { kind: 'busy' }
+  | { kind: 'done'; pageId: string; blockId: string; stamp: string }
+  | { kind: 'error'; message: string }
+
+const SHOT_NOTICE_MS = 4000
 
 interface Geom { x: number; y: number; w: number }
 
@@ -68,8 +82,20 @@ function fmtTime(sec: number): string {
   return h > 0 ? `${h}:${pad(m % 60)}:${pad(s % 60)}` : `${pad(m)}:${pad(s % 60)}`
 }
 
+const iconBtnStyle: React.CSSProperties = {
+  background: 'none', border: 'none', color: theme.textMuted, padding: 1,
+  display: 'flex', alignItems: 'center', flexShrink: 0, transition: 'color 0.15s',
+}
+
+const noticeStyle: React.CSSProperties = {
+  background: 'none', border: 'none', padding: 0, flexShrink: 1, minWidth: 0, maxWidth: 220,
+  overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+  font: 'inherit', letterSpacing: 0,
+}
+
 export default function TranscriptPlayerWindow() {
-  const [video, setVideo] = useState<{ refPath: string; title: string | null } | null>(null)
+  const [video, setVideo] = useState<{ refPath: string; title: string | null; pageId: string | null } | null>(null)
+  const [shot, setShot] = useState<ShotState | null>(null)
   const [geom, setGeom] = useState<Geom | null>(null)
   const [curSec, setCurSec] = useState(0)
   const boxRef = useRef<HTMLDivElement | null>(null)
@@ -96,9 +122,11 @@ export default function TranscriptPlayerWindow() {
           pendingSeekRef.current = sec
           tryConsumeSeek()
         }
+        if (d.pageId) setVideo((v) => (v && !v.pageId ? { ...v, pageId: d.pageId ?? null } : v))
       } else {
         pendingSeekRef.current = sec
-        setVideo({ refPath: d.refPath, title: d.title ?? null })
+        setShot(null)
+        setVideo({ refPath: d.refPath, title: d.title ?? null, pageId: d.pageId ?? null })
         setCurSec(sec ?? 0)
       }
       // 首次打开：记忆几何或默认右下角
@@ -132,6 +160,22 @@ export default function TranscriptPlayerWindow() {
     const timer = setInterval(tryConsumeSeek, 300)
     return () => clearInterval(timer)
   }, [video, tryConsumeSeek])
+
+  // 截图：取 <video> 此刻的时间（比 onTimeUpdate 报的准），截原文件那一帧
+  const takeShot = useCallback(() => {
+    if (!video || shot?.kind === 'busy') return
+    const sec = playerRef.current?.el()?.currentTime ?? curSec
+    setShot({ kind: 'busy' })
+    shootIntoContextPage({ refPath: video.refPath, sec, pageId: video.pageId })
+      .then((r) => setShot({ kind: 'done', ...r }))
+      .catch((e: unknown) => setShot({ kind: 'error', message: e instanceof Error ? e.message : String(e) }))
+  }, [video, shot, curSec])
+
+  useEffect(() => {
+    if (!shot || shot.kind === 'busy') return
+    const t = window.setTimeout(() => setShot(null), SHOT_NOTICE_MS)
+    return () => window.clearTimeout(t)
+  }, [shot])
 
   // 关闭时广播一次"无播放位置"，让逐句视图熄灭当前句
   const close = useCallback(() => {
@@ -277,7 +321,35 @@ export default function TranscriptPlayerWindow() {
         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0, flex: 1 }}>
           {video.title ?? ''}
         </span>
+        {shot?.kind === 'done' && (
+          <button
+            type="button"
+            onClick={() => openNotePage(shot.pageId, shot.blockId)}
+            onPointerDown={(e) => e.stopPropagation()}
+            style={{ ...noticeStyle, color: ti.ok, cursor: 'pointer' }}
+          >
+            已放进语境页 · {shot.stamp}
+          </button>
+        )}
+        {shot?.kind === 'error' && (
+          <Tooltip content={shot.message}>
+            <span style={{ ...noticeStyle, color: theme.dangerRed }}>{shot.message}</span>
+          </Tooltip>
+        )}
         <span style={{ color: theme.electricBlue, flexShrink: 0 }}>{fmtTime(curSec)}</span>
+        <Tooltip content="截这一秒的画面，放进语境页里这一段的后面">
+          <button
+            type="button"
+            onClick={takeShot}
+            onPointerDown={(e) => e.stopPropagation()}
+            disabled={shot?.kind === 'busy'}
+            style={{ ...iconBtnStyle, cursor: shot?.kind === 'busy' ? 'progress' : 'pointer' }}
+            onMouseEnter={(e) => (e.currentTarget.style.color = ti.led)}
+            onMouseLeave={(e) => (e.currentTarget.style.color = theme.textMuted)}
+          >
+            {shot?.kind === 'busy' ? <LoaderCircle size={13} className="nt-spin" /> : <Camera size={13} />}
+          </button>
+        </Tooltip>
         <Tooltip content="关闭">
           <button
             type="button"

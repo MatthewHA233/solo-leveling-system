@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { FileText, Hash, Plus } from 'lucide-react'
+import PageIcon from './PageIcon'
 import type { NotePageMeta } from '../../lib/notes-api'
 import Floating from './Floating'
 import { ancestorsOf, pageTitle } from './note-model'
@@ -103,7 +104,7 @@ export default function MoveToPicker({ anchor, excludeId, onPick, onClose, title
               onClick={() => pick(p.id)}
               style={{ padding: '6px 8px' }}
             >
-              <span className="nt-search-icon" style={{ fontSize: 15 }}>{p.icon ?? (p.kind === 'anchor' ? <Hash size={14} /> : <FileText size={14} />)}</span>
+              <span className="nt-search-icon" style={{ fontSize: 15 }}><PageIcon icon={p.icon} fallback={p.kind === 'anchor' ? <Hash size={14} /> : <FileText size={14} />} /></span>
               <span className="nt-search-text">
                 <span className="nt-search-title" style={{ fontSize: 13 }}>{pageTitle(p)}</span>
                 {path && <span className="nt-search-path">{path}</span>}

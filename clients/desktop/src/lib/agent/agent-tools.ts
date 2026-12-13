@@ -15,6 +15,7 @@ import { PASS_TOOLS } from './agent-tools-pass'
 import { NOTE_TOOLS } from './agent-tools-notes'
 import { ANCHOR_TOOLS } from './agent-tools-anchors'
 import { WEB_TOOLS } from './agent-tools-web'
+import { ICON_TOOLS } from './agent-tools-icons'
 import { THOUGHT_TOOLS } from './agent-tools-thoughts'
 import { PROTOCOL_TOOLS } from './agent-tools-protocol'
 
@@ -507,6 +508,7 @@ const ALL_TOOLS: readonly Tool[] = [
   ...NOTE_TOOLS,
   ...ANCHOR_TOOLS,
   ...WEB_TOOLS,
+  ...ICON_TOOLS,
   ...PROTOCOL_TOOLS,
 ]
 

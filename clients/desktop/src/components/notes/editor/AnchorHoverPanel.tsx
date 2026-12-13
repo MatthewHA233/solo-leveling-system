@@ -18,6 +18,7 @@
 
 import { useContext, useEffect, useRef, useState } from 'react'
 import { ArrowUpRight, Copy, ListChecks, MoreHorizontal, PanelRight, Plus, Unlink } from 'lucide-react'
+import PageIcon from '../PageIcon'
 import { fetchAnchorSentences, fetchNotePage, updateNotePage } from '../../../lib/notes-api'
 import Floating from '../Floating'
 import { pageTitle } from '../note-model'
@@ -425,7 +426,7 @@ function AnchorPeek({ editor, pageId, target, readOnly, onError, onHover, onPin,
         <div className="nt-peek-page">
           <button type="button" className="nt-peek-title" data-tip="打开这个锚点的页面"
             onClick={() => { openNotePage(target.anchorId, sentenceId || undefined); onClose() }}>
-            <span className="nt-peek-title-icon">{meta.icon ?? <AnchorMark size={18} />}</span>
+            <span className="nt-peek-title-icon"><PageIcon icon={meta.icon} fallback={<AnchorMark size={18} />} /></span>
             <span>{title}</span>
           </button>
           {tree ? (

@@ -6,6 +6,7 @@ import AnchorWordText from './AnchorWordText'
 import { UnlinkKey } from './SentenceRefList'
 import { useEffect, useMemo, useState } from 'react'
 import { FileText } from 'lucide-react'
+import PageIcon from './PageIcon'
 import { fetchAnchorBacklinks, type AnchorSentence, type Backlink } from '../../lib/notes-api'
 import { formatNoteTime, pageTitle, clipAround } from './note-model'
 import { NOTES_INDEX_CHANGED_EVENT, openNotePage, useNotePagesMap } from './notes-store'
@@ -102,7 +103,7 @@ export default function AnchorBacklinks({ anchorId, refreshKey, sentences }: {
       {groups.map((g) => (
         <div key={g.pageId} className="nt-bl-group">
           <button type="button" className="nt-bl-page" onClick={() => openNotePage(g.pageId)}>
-            <span className="nt-crumb-icon">{g.icon ?? <FileText size={12} />}</span>
+            <span className="nt-crumb-icon"><PageIcon icon={g.icon} fallback={<FileText size={12} />} /></span>
             <span className="nt-bl-page-title">{pageTitle({ title: g.title })}</span>
             <span className="nt-count">{g.items.length}</span>
           </button>

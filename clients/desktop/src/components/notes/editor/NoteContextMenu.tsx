@@ -15,6 +15,29 @@ import { NoteBlockActionsContext } from './block-actions'
 import type { NoteEditorInstance } from './note-schema'
 import { insertThought } from './thought-marks'
 
+/** 剪贴板里有图（截图、浏览器里复制的图）：存成附件放一个图片块，光标在空行上就把空行换成图；没有图给 false。
+ *  Ctrl+V 不走这里，BlockNote 自己接住剪贴板里的图（编辑器的 uploadFile） */
+async function pasteImage(editor: NoteEditorInstance, at: AnyBlock): Promise<boolean> {
+  if (!navigator.clipboard.read || !editor.uploadFile) return false
+  for (const item of await navigator.clipboard.read()) {
+    const type = item.types.find((t) => t.startsWith('image/'))
+    if (!type) continue
+    const file = new File([await item.getType(type)], `粘贴的图.${type.split('/')[1] ?? 'png'}`, { type })
+    let url: unknown
+    try {
+      url = await editor.uploadFile(file)
+    } catch (e) {
+      throw new Error(`图片没存上：${e instanceof Error ? e.message : String(e)}`)
+    }
+    const image = { type: 'image', props: { url: String(url), name: file.name } } as never
+    const empty = at.type === 'paragraph' && Array.isArray(at.content) && at.content.length === 0
+    if (empty) editor.updateBlock(at, image)
+    else editor.insertBlocks([image], at, 'after')
+    return true
+  }
+  return false
+}
+
 /** 图标要是 PopMenu 认的那种组件：把锚点句的专用图标包一层 */
 function IntentIcon({ size }: { readonly size?: number }) {
   return <AnchorMark size={size ?? 14} />
@@ -43,12 +66,14 @@ export function NoteContextMenu({ editor, at, onMakeAnchor, onError, onClose }: 
 
   const paste = async () => {
     try {
+      if (await pasteImage(editor, current)) return
       const text = await navigator.clipboard.readText()
       if (text) editor.prosemirrorView?.pasteText(text)
-    } catch {
-      onError('读不到剪贴板。用 Ctrl+V 粘贴')
+    } catch (e) {
+      onError(e instanceof Error && e.message.startsWith('图片') ? e.message : '读不到剪贴板。用 Ctrl+V 粘贴')
+    } finally {
+      editor.focus()
     }
-    editor.focus()
   }
   // 剪切 / 复制走浏览器自己的命令：选区还在，带格式的内容也能进剪贴板
   const exec = (command: 'cut' | 'copy') => {
