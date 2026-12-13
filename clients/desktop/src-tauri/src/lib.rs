@@ -15,6 +15,7 @@ mod notes_md;
 mod notes_vault;
 mod notes_web_image;
 mod video_frame;
+mod web_read;
 mod jev;
 mod islands;
 mod day_plan;
@@ -2145,6 +2146,7 @@ pub fn run() {
             set_bili_favorite,
             ocr::extract_video_frames,
             video_frame::capture_video_frame,
+            web_read::read_web_page,
             ocr::grab_video_frame,
             ocr::qwen_vl_ocr,
             transcribe_queue::enqueue_transcribe,

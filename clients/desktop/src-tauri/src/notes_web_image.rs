@@ -46,7 +46,7 @@ pub struct WebImage {
 
 // ── 地址检查 ──
 
-fn check_target(url: &Url) -> Result<(), String> {
+pub(crate) fn check_target(url: &Url) -> Result<(), String> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err("只收 http / https 的地址".to_string());
     }

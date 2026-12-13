@@ -3,7 +3,8 @@
 //   然后在锚点树状里面，可以看到图标的」）。
 //   图标可以是 emoji，也可以是一张网上的图：给图片地址直接下，给网页地址（角色的 wiki 页）取它的主图（og:image），
 //   后端 notes_web_image.rs 下下来存成那一页的附件，图标存 note-asset://…，各处由 PageIcon.tsx 画（裁成方块）。
-//   找图的路子：WebSearch 查到角色在 wiki 上的页面（来源里带地址），把网页地址交给这里。手机端还没有这个工具。
+//   找图的路子：WebSearch 查到角色在 wiki 上的页面（来源里带地址），把网页地址交给这里；
+//   角色一览这种列表页先用 ReadWebPage（agent-tools-webpage.ts）读出每张图的地址。手机端还没有这个工具。
 // ══════════════════════════════════════════════
 
 import { announcePagesChanged } from '../../components/notes/notes-store'
@@ -106,6 +107,7 @@ const setPageIconTool: IconTool = {
         '给笔记的页面或锚点设图标，一次可以设一批（最多 30 个）。图标可以是一张网上的图（角色头像之类），也可以是 emoji，也可以去掉。' +
         'image_url 可以是图片地址，也可以是网页地址：给网页就取它的主图（og:image），比如角色在 wiki 上的页面（fandom、萌娘百科、官方角色页）。' +
         '找图的路子：先 WebSearch 查到这个角色在 wiki 上的页面，把来源里的网页地址给这里；一个取不到就换一个来源。' +
+        '列表页（角色一览、图鉴）的主图不是某个角色的头像：先用 ReadWebPage 读出页面上每张图的地址和名字，再把图片地址给这里。' +
         '图在各处裁成方块显示（侧栏、标题、锚点树状图），头像、立绘的脸最合适；主人让设图标时直接设，不用先问。',
       parameters: {
         type: 'object',

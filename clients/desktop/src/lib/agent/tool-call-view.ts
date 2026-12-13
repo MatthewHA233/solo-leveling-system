@@ -53,6 +53,7 @@ const TOOL_LABELS: Record<string, string> = {
   LinkAnchorInText: '标原文',
   ReplaceInPage: '改原文',
   WebSearch: '联网搜索',
+  ReadWebPage: '读网页',
   SetPageIcon: '设图标',
   GetProtocols: '看协议',
   GetWatchRules: '看监督规则',
