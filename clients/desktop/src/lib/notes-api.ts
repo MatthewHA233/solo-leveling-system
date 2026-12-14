@@ -45,6 +45,8 @@ export interface NotePage extends NotePageMeta {
   readonly summary: string
   /** 锚点的别的说法：全文里找「提到它的地方」时和名字一起找 */
   readonly aliases: readonly string[]
+  /** 每一块最后改内容的时刻（后端索引里的，合并时按块比先后）；旧后端、索引没对上时没有 */
+  readonly blockTimes?: Readonly<Record<string, string>> | null
 }
 
 export interface NoteSearchHit extends NotePageMeta {
@@ -210,6 +212,7 @@ interface RawPage extends RawMeta {
   authored_at?: string | null
   summary?: string
   aliases?: string[]
+  block_times?: Record<string, string>
 }
 
 interface RawHit extends RawMeta {
@@ -268,8 +271,7 @@ export async function fetchNotePages(): Promise<NotePageMeta[]> {
   return (await call<RawMeta[]>(`${NOTES}/pages`)).map(mapMeta)
 }
 
-export async function fetchNotePage(id: string): Promise<NotePage> {
-  const r = await call<RawPage>(`${NOTES}/pages/${encodeURIComponent(id)}`)
+function mapPage(r: RawPage): NotePage {
   return {
     ...mapMeta(r),
     cover: r.cover,
@@ -281,7 +283,12 @@ export async function fetchNotePage(id: string): Promise<NotePage> {
     authoredAt: r.authored_at ?? null,
     summary: r.summary ?? '',
     aliases: r.aliases ?? [],
+    blockTimes: r.block_times ?? null,
   }
+}
+
+export async function fetchNotePage(id: string): Promise<NotePage> {
+  return mapPage(await call<RawPage>(`${NOTES}/pages/${encodeURIComponent(id)}`))
 }
 
 export async function createNotePage(
@@ -308,14 +315,57 @@ export function notePatchBody(patch: NotePagePatch): Record<string, unknown> {
   }
 }
 
-export async function updateNotePage(id: string, patch: NotePagePatch, opts: { keepalive?: boolean } = {}): Promise<void> {
-  const init = jsonInit('PATCH', notePatchBody(patch))
+/** 存一页的结果。updatedAt = 写完以后这一页的版本（下一次存的时候当 baseUpdatedAt）；后端没给（旧后端、手机上的本地服务）是 null */
+export interface NoteSaveResult {
+  readonly updatedAt: string | null
+}
+
+/** 带了版本守卫、库里这一页在那之后又改过了（HTTP 409）：page = 库里现在的整页（带 blockTimes） */
+export class NoteConflictError extends Error {
+  readonly page: NotePage | null
+  readonly updatedAt: string
+  constructor(page: NotePage | null, updatedAt: string) {
+    super('这一页刚被别处改过')
+    this.name = 'NoteConflictError'
+    this.page = page
+    this.updatedAt = updatedAt
+  }
+}
+
+export const isNoteConflict = (e: unknown): e is NoteConflictError => e instanceof Error && e.name === 'NoteConflictError'
+
+/**
+ * 改一页。baseUpdatedAt = 这次改动是照哪一版改的（版本守卫）：给了的话库里这一页已经不是这一版就不写，
+ * 抛 NoteConflictError（带着库里现在的整页），调用方合并了再存（components/notes/page-sync.ts）。
+ * 只改收藏、图标这类单个字段的不用给。
+ */
+export async function updateNotePage(
+  id: string,
+  patch: NotePagePatch,
+  opts: { keepalive?: boolean; baseUpdatedAt?: string | null } = {},
+): Promise<NoteSaveResult> {
+  const guard = opts.baseUpdatedAt ? { base_updated_at: opts.baseUpdatedAt } : {}
+  const init = jsonInit('PATCH', { ...notePatchBody(patch), ...guard })
   const body = typeof init.body === 'string' ? init.body : ''
-  await call<null>(`${NOTES}/pages/${encodeURIComponent(id)}`, {
-    ...init,
-    // 关窗时的最后一次保存：窗口没了请求也要发完。长文超过 keepalive 上限就只能普通发（尽力而为）
-    keepalive: opts.keepalive === true && body.length < KEEPALIVE_MAX_BODY,
-  })
+  let res: Response
+  try {
+    res = await fetch(`${NOTES}/pages/${encodeURIComponent(id)}`, {
+      ...init,
+      // 关窗时的最后一次保存：窗口没了请求也要发完。长文超过 keepalive 上限就只能普通发（尽力而为）
+      keepalive: opts.keepalive === true && body.length < KEEPALIVE_MAX_BODY,
+    })
+  } catch {
+    throw new Error('连不上本地服务（应用后端没在运行？）')
+  }
+  if (res.status === 409) {
+    const json = (await res.json().catch(() => null)) as ApiResponse<{ updated_at?: string; page?: RawPage | null }> | null
+    const raw = json?.data?.page
+    throw new NoteConflictError(raw ? mapPage(raw) : null, json?.data?.updated_at ?? '')
+  }
+  if (!res.ok) throw new Error(`笔记服务出错（${res.status}）`)
+  const json = (await res.json()) as ApiResponse<{ updated_at?: string | null } | null>
+  if (!json.success) throw new Error(json.error ?? '笔记服务出错')
+  return { updatedAt: json.data?.updated_at ?? null }
 }
 
 export async function moveNotePage(id: string, parentId: string | null, index: number): Promise<void> {
@@ -740,4 +790,21 @@ export async function fetchAnchorTimeline(opts: { before?: string; limit?: numbe
     anchorId: r.anchor_id, anchorTitle: r.anchor_title, blockId: r.block_id, text: r.text,
     category: r.category, version: r.version, at: r.at, gone: r.gone,
   }))
+}
+
+// ── 同步冲突的记录（components/notes/notes-conflicts.ts；后端 sync_conflicts.rs） ──
+
+/** 全部记录，新的在前（格式见 notes-conflicts.ts，这里不拆） */
+export async function fetchSyncConflicts(): Promise<unknown[]> {
+  return call<unknown[]>(`${NOTES}/conflicts`)
+}
+
+/** 新记、处理过的记录合进去（按 id，updatedAt 新的赢） */
+export async function saveSyncConflicts(records: readonly unknown[]): Promise<void> {
+  await call<number>(`${NOTES}/conflicts`, jsonInit('PUT', records))
+}
+
+/** 「被盖掉的改动」恢复成本机那一版（电脑写回去再同步出去） */
+export async function reapplySyncConflict(id: string): Promise<void> {
+  await call<number>(`${NOTES}/conflicts/${encodeURIComponent(id)}/reapply`, jsonInit('POST', {}))
 }

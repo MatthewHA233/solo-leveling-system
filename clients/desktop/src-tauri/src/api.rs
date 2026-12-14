@@ -2344,6 +2344,8 @@ pub fn create_router(
         .merge(crate::notes_api::routes())
         .merge(crate::protocols_api::routes())
         .merge(crate::islands::routes())
+        .merge(crate::sync_conflicts::routes())
+        .merge(crate::sync_videos::routes())
         .merge(crate::day_plan::routes())
         .merge(crate::network::routes())
         .merge(crate::anthropic::routes())
@@ -2364,8 +2366,9 @@ pub fn create_router(
         .with_state(state)
 }
 
-/// 昼夜表、同步设置、聊天的写请求成功后，让同步引擎把变化推给已链接设备
-/// （对端推进来的走 /api/sync/import 和 /api/sync/chat，不经过这里，不会来回弹）
+/// 昼夜表、协议志、同步设置、聊天的写请求成功后，让同步引擎把变化推给已链接设备
+/// （对端推进来的走 /api/sync/import 和 /api/sync/chat，不经过这里，不会来回弹）。
+/// 笔记的写请求成功后告诉手机哪几页变了（sync_engine::note_notes_change，手机端再经 /api/notes/* 拉）
 async fn notify_daynight_change(request: Request, next: Next) -> Response {
     let path = request.uri().path();
     let write = request.method() != axum::http::Method::GET && request.method() != axum::http::Method::OPTIONS;
@@ -2374,8 +2377,14 @@ async fn notify_daynight_change(request: Request, next: Next) -> Response {
             || path.starts_with("/api/plans/")
             || path.starts_with("/api/islands")
             || path == "/api/island-checks"
-            || path == "/api/sync/settings");
+            || path == "/api/sync/settings"
+            // 协议志的定义类（规则见 protocol_sync.rs）；局的变化在 protocol.rs session_changed 里推
+            || path.starts_with("/api/protocols")
+            || path.starts_with("/api/watch-presets")
+            || path.starts_with("/api/watch-rules")
+            || path == "/api/protocol-genesis");
     let chat = write && (path == "/api/sessions" || path.starts_with("/api/sessions/"));
+    let notes = if write { notes_change_of(request.method(), path) } else { None };
     let response = next.run(request).await;
     if response.status().is_success() {
         if data {
@@ -2384,8 +2393,33 @@ async fn notify_daynight_change(request: Request, next: Next) -> Response {
         if chat {
             sync_engine::note_chat_change();
         }
+        if let Some(page_id) = notes {
+            sync_engine::note_notes_change(page_id);
+        }
     }
     response
+}
+
+/// 这个写请求会不会改笔记页面：None = 不会；Some(None) = 会，但不知道是哪几页；Some(Some(id)) = 只改了这一页。
+/// 只有「改一页」（PATCH /api/notes/pages/{id}）认得出页 id：新建、挪动（兄弟的顺序也变）、进出回收站（整棵子树）都说不准
+fn notes_change_of(method: &axum::http::Method, path: &str) -> Option<Option<String>> {
+    // 改笔记的旧入口：想法卡片、语境卡片的写入已经转进笔记
+    if path.starts_with("/api/context/cards") || path.starts_with("/api/context/bindings") {
+        return Some(None);
+    }
+    let rest = path.strip_prefix("/api/notes/")?;
+    // 不碰页面的：练习记录、附件、「提到」里静音、同步冲突的记录（它自己发 notes:conflicts-changed，手机轮询时拉）
+    if rest == "practice" || rest.starts_with("assets") || rest.contains("/mentions/mute") || rest.starts_with("conflicts") {
+        return None;
+    }
+    if method == axum::http::Method::PATCH {
+        if let Some(id) = rest.strip_prefix("pages/") {
+            if !id.is_empty() && !id.contains('/') {
+                return Some(Some(id.to_string()));
+            }
+        }
+    }
+    Some(None)
 }
 
 /// 规则见 sync_auth::check_access
@@ -2409,7 +2443,21 @@ async fn access_guard(
         token_valid,
     );
     let (status, message) = match access {
-        crate::sync_auth::Access::Allow => return next.run(request).await,
+        crate::sync_auth::Access::Allow => {
+            // 已配对设备（带着有效令牌，即手机）改了笔记：写成了就告诉电脑上的笔记界面，开着那几页的编辑器把手里没存的合上去再重读。
+            // 电脑自己的界面走本机、不带令牌，不发。page_ids 空 = 说不准是哪几页（规则同 notes_change_of）
+            let method = request.method();
+            let write = method != axum::http::Method::GET && method != axum::http::Method::HEAD && method != axum::http::Method::OPTIONS;
+            let remote_notes = if token_valid && write { notes_change_of(method, request.uri().path()) } else { None };
+            let response = next.run(request).await;
+            if let Some(page_id) = remote_notes {
+                if response.status().is_success() {
+                    let page_ids: Vec<String> = page_id.into_iter().collect();
+                    let _ = state.app_handle.emit("notes:remote-changed", serde_json::json!({ "page_ids": page_ids }));
+                }
+            }
+            return response;
+        }
         crate::sync_auth::Access::Unauthorized => (StatusCode::UNAUTHORIZED, "这台设备还没有配对"),
         crate::sync_auth::Access::Forbidden => (StatusCode::FORBIDDEN, "拒绝访问"),
     };

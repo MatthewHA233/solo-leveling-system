@@ -8,15 +8,11 @@
 // 和 desktop 的不同：
 //   · 不带协议：桌面端的锚点句可以带一份协议，认下后顺手关联成协议的来路；手机端的 ProposeNote
 //     没有 protocol 参数，这里不做关联（手机端的 SaveProtocol 让 Fairy 认下以后再用 FindAnchorSentences 找到句子关联）。
-//   · 笔记在电脑上，经局域网写；写完让手机上的镜像拉一轮。连不上电脑（请求还没发出去）时：
-//     想法卡片、挂到手机镜像里已有锚点底下的句子，先记在手机上排队，连上后推过去；锚点手机上还没有的记不了，报错，选择题留着。
+//   · 写进手机上的笔记库（lib/notes/notes-local-api.ts），在线离线一个样；notes-sync.ts 在后台推给电脑。
 // ══════════════════════════════════════════════
 
-import { isDesktopUnreachable } from '../desktop-api'
-import { createNotePage, createThought, fetchNotePage, fetchNotePages, updateNotePage } from '../notes-api'
-import { ensureNotesLoaded, getNotesSnapshot, submitNoteOp, syncNotes } from '../notes/notes-sync'
+import { createNotePage, createThought, fetchNotePage, fetchNotePages, updateNotePage } from '../notes/notes-local-api'
 import { anchorSentenceBlock, inlinePlainText } from '../../components/notes/block-ops'
-import { blocksToText } from '../../components/notes/note-model'
 import { enqueueTaskNotice } from './message-queue'
 
 export type ProposalKind = 'thought' | 'sentence'
@@ -102,12 +98,12 @@ async function writeAnchorSentence(anchorId: string, text: string, category: str
   // 桌面端新建的句子 props 只有 category
   const block: Record<string, unknown> = { ...anchorSentenceBlock(text, category), props: { category } }
   const content = [...page.content.filter((b) => !isEmptySentence(b)), block]
-  await updateNotePage(anchorId, { content, contentText: blocksToText(content as Parameters<typeof blocksToText>[0]) })
+  await updateNotePage(page.id, { content }, page.content)
   return String(block.id)
 }
 
-/** 经局域网写进电脑上的笔记；返回给 Fairy 的 id 说明 */
-async function writeToDesktop(p: NoteProposal, text: string): Promise<string> {
+/** 写进笔记；返回给 Fairy 的 id 说明 */
+async function writeToNotes(p: NoteProposal, text: string): Promise<string> {
   if (p.kind === 'thought') {
     await createThought(text)
     return ''
@@ -117,46 +113,17 @@ async function writeToDesktop(p: NoteProposal, text: string): Promise<string> {
   return `（anchor_id ${anchor.id}，sentence_id ${sentenceId}）`
 }
 
-/** 连不上电脑：先记在手机上排队。手机镜像里没有这个锚点就记不了 */
-async function queueOnPhone(p: NoteProposal, text: string): Promise<string> {
-  if (p.kind === 'thought') {
-    await submitNoteOp({ kind: 'createThought', tempId: `local-${Date.now()}`, text, createdAt: new Date().toISOString() })
-    return ''
-  }
-  await ensureNotesLoaded()
-  const wanted = (p.anchor ?? '').toLowerCase()
-  const anchor = getNotesSnapshot().metas.find((m) => m.kind === 'anchor' && m.title.trim().toLowerCase() === wanted)
-  if (!anchor) throw new Error(`连不上电脑，手机上也还没有「${p.anchor}」这个锚点，没记成`)
-  const block = anchorSentenceBlock(text, p.category ?? '')
-  await submitNoteOp({ kind: 'appendBlock', pageId: anchor.id, block })
-  return `（anchor_id ${anchor.id}，sentence_id ${String(block.id)}）`
-}
-
-/** 写进笔记；queued = 只是先记在手机上，电脑连上后才推过去 */
-async function writeToNotes(p: NoteProposal, text: string): Promise<{ ids: string; queued: boolean }> {
-  try {
-    const ids = await writeToDesktop(p, text)
-    void syncNotes()
-    return { ids, queued: false }
-  } catch (e) {
-    // 请求发出去才断的：电脑上可能已经写进去了，不能再排一份
-    if (!isDesktopUnreachable(e) || e.requestSent) throw e
-    return { ids: await queueOnPhone(p, text), queued: true }
-  }
-}
-
 /** 主人选了。ownText 有字 = 用主人自己写的那句。写笔记失败会抛出来，选择题留着 */
 export async function acceptProposal(id: string, ownText = ''): Promise<void> {
   const p = pending.find((x) => x.id === id)
   if (!p) return
   const own = ownText.trim().slice(0, TEXT_MAX_CHARS)
   const text = own || p.text
-  const { ids, queued } = await writeToNotes(p, text)
+  const ids = await writeToNotes(p, text)
   commit(pending.filter((x) => x.id !== id))
-  const where = queued ? '（电脑这会儿连不上，先记在手机上，连上后自动推过去）' : ''
   enqueueTaskNotice(`note-proposal:${id}`, own
-    ? `主人没用你拟的那句，自己写了一句，已经记下：${describe(p, text)}${ids}${where}。以后提到它用主人的原话。`
-    : `主人认下了，已经记下：${describe(p, text)}${ids}${where}。`)
+    ? `主人没用你拟的那句，自己写了一句，已经记下：${describe(p, text)}${ids}。以后提到它用主人的原话。`
+    : `主人认下了，已经记下：${describe(p, text)}${ids}。`)
 }
 
 export function rejectProposal(id: string): void {

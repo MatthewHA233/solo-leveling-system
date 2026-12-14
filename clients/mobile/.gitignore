@@ -79,3 +79,6 @@ solevup.properties
 
 # 发布 changelog 草稿，每次发布前手动改，留着不入库
 CHANGELOG.next.md
+
+# 洪流域的笔记网页：gradle 打包时由 clients/desktop 的 npm run build:notes-web 生成（app/build.gradle 的 buildNotesWeb）
+android/app/src/main/assets/notes-web/

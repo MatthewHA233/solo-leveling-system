@@ -72,11 +72,6 @@ export function charLabel(length: number): string {
   return length >= 1000 ? `${(length / 1000).toFixed(1)}K` : String(length)
 }
 
-/** 系统消息是不是错误（chat-controller 写错误时以「错误」开头） */
-export function isSystemError(content: string): boolean {
-  return content.startsWith('错误')
-}
-
 export function gazeLabel(kind: 'thought' | 'bili_transcript', title: string | null, text: string): string {
   return `${kind === 'thought' ? '想法卡' : `B站《${title ?? '未命名'}》`} · ${text.slice(0, 42)}`
 }

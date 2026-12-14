@@ -20,6 +20,7 @@ import { saveFishApiKey } from '../voice'
 import { loadConfig, type AgentConfig } from './agent-config'
 import type { ChatSessionInfo } from './agent-memory'
 import { ChatCore } from './chat-core'
+import { dropTrailingErrors, planRetry, reloadImages } from './chat-retry'
 import { createOmniFlow } from './chat-omni'
 import { createPromptFlow } from './chat-prompt'
 import { createQueueFlow, createSendFlow } from './chat-send'
@@ -116,6 +117,39 @@ class ChatControllerImpl {
   // ── 发送（发送中再发送、按住说话、切会话都会打断正在进行的回复）──
 
   sendText = (text: string, images?: readonly PickedImage[]): Promise<void> => this.queueFlow.submitTyped(text, images)
+
+  /**
+   * 重发（规则在 chat-retry.ts，对齐 desktop App.tsx retryTurn）。报错那一行的「重试」：这一轮没答上就接着历史重跑，
+   * 报错那几行（只在界面上）收掉。返回有没有跑起来：已经答上了、或者 Fairy 正忙，就没有可重试的
+   */
+  retryTurn = (): boolean => {
+    const core = this.core
+    if (core.busyTurn !== 0 || core.isProcessing) return false
+    const plan = planRetry(core.conversation)
+    if (!plan) return false
+    core.setMessages((prev) => dropTrailingErrors(prev))
+    void this.handleSend(plan.text, false, [], undefined, { retry: true })
+    return true
+  }
+
+  /**
+   * 长按主人那句的「重新发送」（对齐 desktop App.tsx resendMessage）：这句之后 Fairy 还没回过话、这一轮也确实没答上，
+   * 就是重试；否则当主人把这句又说了一遍，接在最后
+   */
+  resendMessage = (messageId: string): void => {
+    const list = this.core.messages
+    const at = list.findIndex((m) => m.id === messageId)
+    if (at < 0) return
+    const msg = list[at]
+    const answered = list.slice(at + 1).some((m) => m.role === 'agent')
+    if (!answered && this.retryTurn()) return
+    // 语音那句发出去的是转写
+    const text = (msg.audio ? msg.audio.transcript || msg.content : msg.content).trim()
+    void (async () => {
+      const images = msg.images?.length ? await reloadImages(msg.images) : []
+      await this.queueFlow.submitTyped(text, images)
+    })()
+  }
 
   /** 停止键：停掉正在进行的回复和朗读。主人排着队的话也不再接着答（已经显示、存好，去掉「排队中」）。对齐 desktop App.tsx stopReply */
   stopReply = (): void => {

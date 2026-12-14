@@ -28,6 +28,7 @@ import type { NoteEditorInstance } from './editor/note-schema'
 import { INTENT_NODE, removeThought, setThoughtWords, THOUGHT_STYLE } from './editor/thought-marks'
 import { pageTitle } from './note-model'
 import { announceAnchorUnused, announceIndexChanged, NOTES_INDEX_CHANGED_EVENT, openNotePage, useNotePagesMap } from './notes-store'
+import { keyHint } from './touch-notes'
 
 const GAP = 10
 
@@ -361,7 +362,7 @@ export default function NoteSideColumn({ editor, pageId, scrollRef, readOnly, on
       {hotFromSide && <style>{`.nt-editor .nt-anchor-hl[data-value="${CSS.escape(hotFromSide)}"] { box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85), 0 1px 2px rgba(0, 0, 0, 0.45); }`}</style>}
       <div className="nt-side-col-head">
         {anchors.length === 0 && says === 0 ? (
-          <span>这一页你还没留下什么。选中一个词按 Ctrl+Shift+R 抓住它；点顶上的 <AnchorMark size={12} /> 写一句批注</span>
+          <span>这一页你还没留下什么。选中一个词{keyHint('按 Ctrl+Shift+R 抓住它', '设成锚点')}；点顶上的 <AnchorMark size={12} /> 写一句批注</span>
         ) : (
           <span>
             抓住 <b>{anchors.length}</b> 个锚点 · 写了 <b>{written}</b> 句

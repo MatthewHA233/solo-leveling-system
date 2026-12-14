@@ -56,9 +56,15 @@ class SolevupDb(context: Context) :
     ensureModelTables(db)
     ensureChatTables(db)
     ensureIslandTables(db)
+    // 协议志（协议、章程、监督规则、预设…）跟着全量同步，规则见 ProtocolStore.kt 文件头
+    ensureProtocolTables(db)
     db.execSQL(
       "CREATE TABLE IF NOT EXISTS synced_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);"
     )
+    // 本机清理过的聊天图片和录音，不进同步（规则见 storage/ChatMedia.kt）
+    com.solevup.mobile.storage.ChatMediaStore.ensureTable(db)
+    // 同步时被盖掉的本机改动（规则见 SyncConflicts.kt）
+    SyncConflicts.ensureTable(db)
     applySchemaRevisions(db)
     ensureProviderActiveKeys(db)
   }
@@ -1071,6 +1077,10 @@ class SolevupDb(context: Context) :
     /** 昼夜表的浮岛与约束（规则见 PlanStore.kt 文件头） */
     val planIslands: List<SyncIslandRow> = emptyList(),
     val planIslandChecks: List<SyncIslandCheckRow> = emptyList(),
+    /** 协议志（规则见 ProtocolStore.kt 文件头） */
+    val protocolJournal: ProtocolJournal = ProtocolJournal.EMPTY,
+    /** 同步冲突的记录（被盖掉的改动，JSON 原文），只往电脑推（规则见 SyncConflicts.kt） */
+    val syncConflicts: List<String> = emptyList(),
   )
 
   data class SyncSettingRow(val key: String, val value: String, val updatedAt: String)
@@ -1289,6 +1299,8 @@ class SolevupDb(context: Context) :
       modelRegistry = if (since == null) listModelCatalog(includeDeleted = true) else emptyList(),
       planIslands = islands.first,
       planIslandChecks = islands.second,
+      protocolJournal = ProtocolSync.exportRows(db, since),
+      syncConflicts = SyncConflicts.exportRecords(db, since),
     )
   }
 
@@ -1347,16 +1359,25 @@ class SolevupDb(context: Context) :
     val chatAudio: Int = 0, // 这一轮拉到的聊天录音文件（不进数据库）
     val planIslands: Int = 0,
     val planIslandChecks: Int = 0,
+    val protocolJournal: Int = 0, // 协议志各表写进去的行数（desktop SyncImportResult.protocol_journal）
     val skipped: Int = 0,
   ) {
     val hasChanges: Boolean
       get() = activityCategories + activityTags + activityBlocks + planNodes + plannedBlocks +
         modelApiKeys + modelCallLog + modelFreeQuota + featureBindings +
         chatSessions + chatMessages + modelRegistry + settings + chatImages + chatAudio +
-        planIslands + planIslandChecks > 0
+        planIslands + planIslandChecks + protocolJournal > 0
   }
 
   fun importSync(payload: SyncExport): ImportResult {
+    // 盯着本机还没推给这台对端的计划层、协议志改动：导完被盖掉了就记一条同步冲突（SyncConflicts.kt）
+    val watch = SyncConflicts.start(this, payload.deviceId)
+    val result = importSyncRows(payload)
+    SyncConflicts.finish(this, watch)
+    return result
+  }
+
+  private fun importSyncRows(payload: SyncExport): ImportResult {
     val db = writableDatabase
     var cats = 0; var tags = 0; var blocks = 0
     var pNodes = 0; var pBlocks = 0; var skipped = 0
@@ -1680,6 +1701,9 @@ class SolevupDb(context: Context) :
         IslandSync.importRows(db, payload.planIslands, payload.planIslandChecks)
       skipped += islandSkipped
 
+      val (mJournal, journalSkipped) = ProtocolSync.importRows(db, payload.protocolJournal)
+      skipped += journalSkipped
+
       db.setTransactionSuccessful()
       return ImportResult(
         activityCategories = cats, activityTags = tags, activityBlocks = blocks,
@@ -1688,6 +1712,7 @@ class SolevupDb(context: Context) :
         modelRegistry = mRegistry,
         settings = mSettings,
         planIslands = mIslands, planIslandChecks = mIslandChecks,
+        protocolJournal = mJournal,
         skipped = skipped,
       )
     } finally {

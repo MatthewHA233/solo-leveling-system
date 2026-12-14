@@ -157,6 +157,72 @@ export async function desktopRequest<T>(
   }
 }
 
+/** 原样的响应体：文字原样；图片这类二进制给 base64 */
+export type DesktopRawBody =
+  | { readonly type: 'none' }
+  | { readonly type: 'text'; readonly text: string }
+  | { readonly type: 'base64'; readonly data: string; readonly mime: string }
+
+export interface DesktopRawResponse {
+  readonly status: number
+  readonly headers: Readonly<Record<string, string>>
+  readonly body: DesktopRawBody
+}
+
+/** 当文字读的响应：JSON、text/*、xml、js；别的（图片、附件）按二进制读 */
+function isTextType(contentType: string): boolean {
+  return contentType === '' || /json|^text\/|xml|javascript/i.test(contentType)
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      const url = typeof reader.result === 'string' ? reader.result : ''
+      resolve(url.slice(url.indexOf(',') + 1))
+    }
+    reader.onerror = () => reject(new Error('读不出响应内容'))
+    reader.readAsDataURL(blob)
+  })
+}
+
+/**
+ * 原样转一个请求给桌面端，原样拿回状态码、响应头和响应体（不解析信封）。
+ * 给手机里的笔记网页用（lib/notes/notes-bridge.ts）：网页里的 fetch 经它带令牌发到电脑。
+ * body 是字符串就原样发；Uint8Array 按二进制发（上传附件）。
+ * 连不上抛 DesktopUnreachableError；HTTP 4xx/5xx 不抛，照实返回。
+ */
+export async function desktopRawRequest(
+  method: string,
+  path: string,
+  opts: { headers?: Readonly<Record<string, string>>; body?: string | Uint8Array; timeoutMs?: number } = {},
+): Promise<DesktopRawResponse> {
+  const { base, token } = await resolveDesktopLink()
+  const abort = new AbortController()
+  const timer = setTimeout(() => abort.abort(), opts.timeoutMs ?? REQUEST_TIMEOUT_MS)
+  try {
+    const res = await fetch(`${base}${path}`, {
+      method,
+      headers: { ...opts.headers, Authorization: `Bearer ${token}` },
+      body: opts.body,
+      signal: abort.signal,
+    })
+    const headers: Record<string, string> = {}
+    res.headers.forEach((v, k) => { headers[k] = v })
+    const contentType = (headers['content-type'] ?? '').split(';')[0].trim()
+    if (res.status === 204 || res.status === 304) return { status: res.status, headers, body: { type: 'none' } }
+    if (isTextType(contentType)) return { status: res.status, headers, body: { type: 'text', text: await res.text() } }
+    const data = await blobToBase64(await res.blob())
+    return { status: res.status, headers, body: { type: 'base64', data, mime: contentType || 'application/octet-stream' } }
+  } catch (e) {
+    invalidateDesktopBase()
+    const reason = abort.signal.aborted ? '超时' : e instanceof Error ? e.message : String(e)
+    throw new DesktopUnreachableError(`桌面端不可达：${reason}`, true)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 async function requestData<T>(method: DesktopMethod, path: string, body: unknown, failMessage: string): Promise<T> {
   const json = await desktopRequest<T>(method, path, body)
   if (!json.success || !json.data) throw new DesktopApiError(json.error || failMessage)

@@ -11,6 +11,8 @@ import android.util.Log
 import com.solevup.mobile.solevupdb.SolevupDb
 import com.solevup.mobile.syncclient.SyncWorker
 import com.solevup.mobile.syncserver.SyncHttpServer
+import com.solevup.mobile.videos.VideoDownloads
+import com.solevup.mobile.watch.WatchEnforcer
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -28,6 +30,8 @@ object SyncRuntime : SyncCoordinator.Listener {
   interface EventSink {
     fun onDbChanged(source: String, result: SolevupDb.ImportResult)
     fun onSyncStatus(deviceId: String, syncing: Boolean, ok: Boolean?, error: String?)
+    /** 电脑上笔记改了（POST /api/sync/notes-changed）；空 = 不知道哪几页 */
+    fun onNotesChanged(pageIds: List<String>) = Unit
   }
 
   data class Status(
@@ -154,7 +158,7 @@ object SyncRuntime : SyncCoordinator.Listener {
       try {
         val s = SyncHttpServer(
           SyncProtocol.DEFAULT_PORT, db, pairing,
-          coordinator::onLinksChanged, coordinator::onInboundImport,
+          coordinator::onLinksChanged, coordinator::onInboundImport, ::onNotesChanged,
         )
         s.start(SOCKET_TIMEOUT_MS, false)
         server = s
@@ -270,10 +274,20 @@ object SyncRuntime : SyncCoordinator.Listener {
   }
 
   override fun onDbChanged(source: String, result: SolevupDb.ImportResult) {
+    // 协议志从对面同步进来：手机执行监督规则的那一份跟着重算（WatchFetcher 读本机库）
+    if (result.protocolJournal > 0) {
+      try { WatchEnforcer.refresh(appContext) } catch (t: Throwable) { Log.w(TAG, "watch refresh failed", t) }
+    }
     sink?.onDbChanged(source, result)
   }
 
+  private fun onNotesChanged(pageIds: List<String>) {
+    sink?.onNotesChanged(pageIds)
+  }
+
   override fun onSyncStatus(deviceId: String, syncing: Boolean, ok: Boolean?, error: String?) {
+    // 同步成了 = 电脑这会儿连得上：选了要下到手机的视频接着下（videos/VideoDownloads.kt）
+    if (!syncing && ok == true) VideoDownloads.kick(appContext, force = false)
     sink?.onSyncStatus(deviceId, syncing, ok, error)
   }
 

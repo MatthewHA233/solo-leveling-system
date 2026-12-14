@@ -73,11 +73,40 @@ export async function flushOpenPage(pageId: string): Promise<void> {
   await Promise.all([...(pageFlushers.get(pageId) ?? [])].map((f) => f().catch(() => undefined)))
 }
 
+/** 开着的每一页都把攒着的改动存掉（手机里的笔记网页用：App 退到后台、洪流域被切走时，src/notes-mobile/host.ts） */
+export async function flushAllOpenPages(): Promise<void> {
+  await Promise.all([...pageFlushers.values()].flatMap((set) => [...set]).map((f) => f().catch(() => undefined)))
+}
+
 export const NOTES_PAGE_REPLACED_EVENT = 'solevup:notes-page-replaced'
 
-/** 这一页的正文被外面整页换过了：开着它的编辑器丢掉手里的，重读一遍 */
+/** 这一页的正文被外面整页换过了：开着它的编辑器重读一遍，手里还没存的改动按块合到新正文上再存（NotePageView） */
 export function announcePageReplaced(pageId: string): void {
   window.dispatchEvent(new CustomEvent(NOTES_PAGE_REPLACED_EVENT, { detail: pageId }))
+}
+
+/** 同步冲突的记录变了（新记了一条、哪一端处理了一条）：「同步冲突」那一页和左栏的数字重读 */
+export const NOTES_CONFLICTS_CHANGED_EVENT = 'solevup:notes-conflicts-changed'
+
+export function announceConflictsChanged(): void {
+  window.dispatchEvent(new CustomEvent(NOTES_CONFLICTS_CHANGED_EVENT))
+}
+
+/** 一个编辑器刚存了这一页：同一页开在别处的编辑器（右边那一栏、悬浮面板、想法卡片）去重读。detail = { pageId, from: 存的那个编辑器 } */
+export const NOTES_PAGE_SAVED_EVENT = 'solevup:notes-page-saved'
+
+export function announcePageSaved(pageId: string, from: string): void {
+  window.dispatchEvent(new CustomEvent(NOTES_PAGE_SAVED_EVENT, { detail: { pageId, from } }))
+}
+
+/** 已配对的设备（手机）改了笔记：detail.pageIds = 哪几页，空 = 说不准，开着的每一页都去比一下 */
+export const NOTES_REMOTE_CHANGED_EVENT = 'solevup:notes-remote-changed'
+
+/** 后端发来 notes:remote-changed（api.rs access_guard）：页面树、索引重拉，开着那几页的编辑器重读（没存的合上去） */
+export function announceRemoteChanged(pageIds: readonly string[]): void {
+  announcePagesChanged()
+  announceIndexChanged()
+  window.dispatchEvent(new CustomEvent(NOTES_REMOTE_CHANGED_EVENT, { detail: { pageIds: [...pageIds] } }))
 }
 
 /** 笔记外面的代码（比如 Fairy）新建了页面：页面树收到后重拉 */

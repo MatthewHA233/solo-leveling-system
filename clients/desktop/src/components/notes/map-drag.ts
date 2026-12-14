@@ -6,10 +6,16 @@
 //     鼠标在它右边、或者压在它中间 = 挂到它底下；偏上 = 排到它前面；偏下 = 排到它后面；
 //   · 提示：目标结点上一道线（前 / 后）或一圈（里面），也是直接写在元素上的属性。
 //   挪动超过几个像素才算拖，没挪就松手还是一次普通的点击（四个点照样出菜单）。Esc 取消。
+//   手指（手机里）：一按就挪是在拖画布（use-map-stage.ts），所以要按住不动一会儿，结点才「拿起来」（影子出来、轻震一下），
+//   之后手指挪到哪影子跟到哪；拿起来了没挪就松手 = 长按，出这个结点的菜单（onHold）。
 
 import type { DropZone } from './note-model'
 
 const START_DISTANCE = 5
+/** 手指：按住这么久不动，结点才拿起来 */
+const TOUCH_HOLD_MS = 420
+/** 手指：拿起来之前挪出这么远，就不是要拖结点（是在拖画布） */
+const TOUCH_SLOP = 8
 /** 离鼠标竖着超过这么远的结点不算 */
 const MAX_DY = 46
 /** 横着超过这么远的不算 */
@@ -27,6 +33,8 @@ export interface MapDragOptions {
   /** 能不能落在这里 */
   readonly canDrop: (targetNid: string, zone: DropZone) => boolean
   readonly onDrop: (targetNid: string, zone: DropZone) => void
+  /** 手指按住拿起来了、没挪就松手：长按（出这个结点的菜单） */
+  readonly onHold?: () => void
 }
 
 const ZONES_TO_TRY: Readonly<Record<DropZone, readonly DropZone[]>> = {
@@ -35,12 +43,18 @@ const ZONES_TO_TRY: Readonly<Record<DropZone, readonly DropZone[]>> = {
   after: ['after', 'inside'],
 }
 
-/** 在 pointerdown 里调。只认鼠标左键 */
-export function beginMapDrag(e: { readonly button: number; readonly clientX: number; readonly clientY: number; readonly pointerId: number }, opts: MapDragOptions): void {
+/** 在 pointerdown 里调。只认鼠标左键和手指 */
+export function beginMapDrag(e: { readonly button: number; readonly clientX: number; readonly clientY: number; readonly pointerId: number; readonly pointerType?: string }, opts: MapDragOptions): void {
   if (e.button !== 0) return
   const sx = e.clientX
   const sy = e.clientY
+  const touch = e.pointerType === 'touch'
   let started = false
+  /** 手指：按住够久、影子已经出来了 */
+  let held = false
+  let holdTimer: number | null = null
+  /** 拿起来以后手指挪开过（挪过就是拖，没挪过松手是长按） */
+  let moved = !touch
   let ghost: HTMLElement | null = null
   let rects: Rect[] = []
   let sourceBranch: HTMLElement | null = null
@@ -106,6 +120,8 @@ export function beginMapDrag(e: { readonly button: number; readonly clientX: num
   }
 
   const cleanup = () => {
+    if (holdTimer != null) window.clearTimeout(holdTimer)
+    holdTimer = null
     window.removeEventListener('pointermove', onMove, true)
     window.removeEventListener('pointerup', onUp, true)
     window.removeEventListener('pointercancel', onCancel, true)
@@ -118,25 +134,39 @@ export function beginMapDrag(e: { readonly button: number; readonly clientX: num
   }
 
   function onMove(ev: PointerEvent) {
+    if (ev.pointerId !== e.pointerId) {
+      // 手指：又按下一根（捏合缩放），不拖了
+      if (touch && !started) cleanup()
+      return
+    }
+    if (touch && !held) {
+      // 没拿起来就挪了：是在拖画布，这次不管了
+      if (Math.hypot(ev.clientX - sx, ev.clientY - sy) >= TOUCH_SLOP) cleanup()
+      return
+    }
     if (!started) {
       if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < START_DISTANCE) return
       if (!start()) { cleanup(); return }
       started = true
     }
     ev.preventDefault()
+    if (Math.hypot(ev.clientX - sx, ev.clientY - sy) >= TOUCH_SLOP) moved = true
     if (ghost) ghost.style.transform = `translate3d(${ev.clientX - grabX}px, ${ev.clientY - grabY}px, 0) scale(${ghost.dataset.k})`
     mark(pick(ev.clientX, ev.clientY))
   }
 
-  function onUp() {
+  function onUp(ev: PointerEvent) {
+    if (ev.pointerId !== e.pointerId) return
     const hit = marked ? { nid: marked.nid, zone: marked.zone } : null
     const wasDrag = started
+    const wasHold = held && !moved
     cleanup()
     if (!wasDrag) return
-    // 拖完松手会跟着来一次 click：吃掉它，不然会被当成点了一下（选中、出菜单）
+    // 拖完松手会跟着来一次 click：吃掉它，不然会被当成点了一下（选中、出菜单）。手指的 click 来得晚一点，多等一会儿
     const eat = (ce: MouseEvent) => { ce.stopPropagation(); ce.preventDefault() }
     window.addEventListener('click', eat, { capture: true, once: true })
-    window.setTimeout(() => window.removeEventListener('click', eat, true), 0)
+    window.setTimeout(() => window.removeEventListener('click', eat, true), touch ? 400 : 0)
+    if (wasHold) { opts.onHold?.(); return }
     if (hit) opts.onDrop(hit.nid, hit.zone)
   }
 
@@ -147,4 +177,15 @@ export function beginMapDrag(e: { readonly button: number; readonly clientX: num
   window.addEventListener('pointerup', onUp, true)
   window.addEventListener('pointercancel', onCancel, true)
   window.addEventListener('keydown', onKey, true)
+  if (touch) {
+    holdTimer = window.setTimeout(() => {
+      holdTimer = null
+      if (!start()) { cleanup(); return }
+      held = true
+      started = true
+      navigator.vibrate?.(10)
+      // 影子先盖在结点原来的位置上（和电脑上一样跟着手指走，只是这时手指还没挪）
+      if (ghost) ghost.style.transform = `translate3d(${sx - grabX}px, ${sy - grabY}px, 0) scale(${ghost.dataset.k})`
+    }, TOUCH_HOLD_MS)
+  }
 }

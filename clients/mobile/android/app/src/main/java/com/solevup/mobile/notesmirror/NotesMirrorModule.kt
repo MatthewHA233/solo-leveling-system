@@ -8,15 +8,20 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 
 /**
- * 笔记镜像：桌面端笔记在手机上的一份副本（库文件 notes_mirror.db）。
- *   笔记不在局域网同步协议里，桌面端是唯一数据源；手机端在连得上电脑时把变过的页面整页拉下来存这里，
- *   连不上时照这份显示。手机上的改动先进 outbox，连上电脑再按块推过去（规则在 src/lib/notes/notes-sync.ts）。
+ * 手机上的笔记库（库文件 notes_mirror.db，名字沿用早先「镜像」的叫法）。
+ *   手机里的笔记网页和 Fairy 的笔记工具都读写这一份；它和电脑上的笔记实时对齐：手机上的改动先写这里、马上推给电脑，
+ *   电脑上的改动拉下来，两边都改了同一页时在 JS 里按块三方合并（规则在 src/lib/notes/notes-sync.ts 文件头）。
  *   这一层只管存取，不解释正文：meta / content / extract 都是 JS 那边序列化好的 JSON 字符串，原样存、原样拼回去。
+ *   附件（图片）另外存文件：filesDir/notes-assets/，表 assets 记着每个文件对应哪个地址、多大、上次什么时候用过；
+ *   超过上限按最久没用的删，pinned（手机上新加、还没传到电脑的）不删。
  */
 class NotesMirrorModule(ctx: ReactApplicationContext) : ReactContextBaseJavaModule(ctx) {
 
@@ -185,6 +190,116 @@ class NotesMirrorModule(ctx: ReactApplicationContext) : ReactContextBaseJavaModu
     true
   }
 
+  @ReactMethod
+  fun deleteKv(key: String, promise: Promise) = run(promise, "MIRROR_KV_FAILED") { db ->
+    db.delete("kv", "key = ?", arrayOf(key)) > 0
+  }
+
+  // ── 附件缓存：key 是网页里的请求地址（/api/notes/assets/xxx.png、/api/bilibili/cover?url=…）──
+
+  private val assetDir by lazy { File(ctx.applicationContext.filesDir, "notes-assets").apply { mkdirs() } }
+
+  private fun fileNameOf(key: String): String {
+    val digest = MessageDigest.getInstance("SHA-1").digest(key.toByteArray(Charsets.UTF_8))
+    return digest.joinToString("") { "%02x".format(it) }
+  }
+
+  /** 一个附件：{ mime, data: base64 }；没有是 null。读到就记一下用过的时间 */
+  @ReactMethod
+  fun assetGet(key: String, promise: Promise) = run(promise, "MIRROR_ASSET_FAILED") { db ->
+    val row = db.rawQuery("SELECT file, mime FROM assets WHERE key = ?", arrayOf(key)).use { c ->
+      if (c.moveToFirst()) Pair(c.getString(0), c.getString(1)) else null
+    } ?: return@run null
+    val file = File(assetDir, row.first)
+    if (!file.exists()) {
+      db.delete("assets", "key = ?", arrayOf(key))
+      return@run null
+    }
+    db.execSQL("UPDATE assets SET used_at = ? WHERE key = ?", arrayOf<Any>(System.currentTimeMillis(), key))
+    val data = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+    JSONObject().put("mime", row.second).put("data", data).toString()
+  }
+
+  /** 存一个附件（base64）。pinned = 不许按上限删（手机上新加、还没传到电脑的）。存完超过上限就删最久没用的 */
+  @ReactMethod
+  fun assetPut(key: String, base64: String, mime: String, pinned: Boolean, promise: Promise) = run(promise, "MIRROR_ASSET_FAILED") { db ->
+    val bytes = Base64.decode(base64, Base64.DEFAULT)
+    val name = fileNameOf(key)
+    File(assetDir, name).writeBytes(bytes)
+    val keepPinned = db.rawQuery("SELECT pinned FROM assets WHERE key = ?", arrayOf(key)).use { c ->
+      c.moveToFirst() && c.getInt(0) != 0
+    }
+    db.insertWithOnConflict(
+      "assets", null,
+      ContentValues().apply {
+        put("key", key)
+        put("file", name)
+        put("mime", mime)
+        put("size", bytes.size.toLong())
+        put("used_at", System.currentTimeMillis())
+        put("pinned", if (pinned || keepPinned) 1 else 0)
+      },
+      SQLiteDatabase.CONFLICT_REPLACE,
+    )
+    trimAssets(db)
+    true
+  }
+
+  /** 传到电脑以后：可以按上限删了 */
+  @ReactMethod
+  fun assetUnpin(key: String, promise: Promise) = run(promise, "MIRROR_ASSET_FAILED") { db ->
+    db.execSQL("UPDATE assets SET pinned = 0 WHERE key = ?", arrayOf<Any>(key))
+    true
+  }
+
+  /** 缓存占了多少：{ count, bytes } */
+  @ReactMethod
+  fun assetStats(promise: Promise) = run(promise, "MIRROR_ASSET_FAILED") { db ->
+    db.rawQuery("SELECT COUNT(*), COALESCE(SUM(size), 0) FROM assets", null).use { c ->
+      c.moveToFirst()
+      "{\"count\":${c.getLong(0)},\"bytes\":${c.getLong(1)}}"
+    }
+  }
+
+  private fun trimAssets(db: SQLiteDatabase) {
+    var total = db.rawQuery("SELECT COALESCE(SUM(size), 0) FROM assets", null).use { c -> c.moveToFirst(); c.getLong(0) }
+    if (total <= ASSET_MAX_BYTES) return
+    val doomed = mutableListOf<Pair<String, String>>()
+    db.rawQuery("SELECT key, file, size FROM assets WHERE pinned = 0 ORDER BY used_at ASC", null).use { c ->
+      while (c.moveToNext() && total > ASSET_TRIM_TO_BYTES) {
+        doomed.add(Pair(c.getString(0), c.getString(1)))
+        total -= c.getLong(2)
+      }
+    }
+    for ((key, file) in doomed) {
+      db.delete("assets", "key = ?", arrayOf(key))
+      // 同一个文件可能被另一个地址用着（传到电脑后换了名字的那张）：没人用了才删文件
+      val stillUsed = db.rawQuery("SELECT 1 FROM assets WHERE file = ? LIMIT 1", arrayOf(file)).use { it.moveToFirst() }
+      if (!stillUsed) File(assetDir, file).delete()
+    }
+  }
+
+  /** 把 from 这个地址的附件也挂到 to 上（手机上新加的图传到电脑后换了名字：两个地址都能读到同一个文件） */
+  @ReactMethod
+  fun assetAlias(from: String, to: String, promise: Promise) = run(promise, "MIRROR_ASSET_FAILED") { db ->
+    val row = db.rawQuery("SELECT file, mime, size FROM assets WHERE key = ?", arrayOf(from)).use { c ->
+      if (c.moveToFirst()) Triple(c.getString(0), c.getString(1), c.getLong(2)) else null
+    } ?: return@run false
+    db.insertWithOnConflict(
+      "assets", null,
+      ContentValues().apply {
+        put("key", to)
+        put("file", row.first)
+        put("mime", row.second)
+        put("size", row.third)
+        put("used_at", System.currentTimeMillis())
+        put("pinned", 0)
+      },
+      SQLiteDatabase.CONFLICT_REPLACE,
+    )
+    true
+  }
+
   // ── 待推给电脑的改动 ──
 
   @ReactMethod
@@ -262,13 +377,33 @@ class NotesMirrorModule(ctx: ReactApplicationContext) : ReactContextBaseJavaModu
              last_error TEXT NOT NULL DEFAULT ''
            )""",
       )
+      createAssets(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+      if (oldVersion < 2) createAssets(db)
+    }
+
+    private fun createAssets(db: SQLiteDatabase) {
+      db.execSQL(
+        """CREATE TABLE IF NOT EXISTS assets (
+             key TEXT PRIMARY KEY,
+             file TEXT NOT NULL,
+             mime TEXT NOT NULL DEFAULT '',
+             size INTEGER NOT NULL DEFAULT 0,
+             used_at INTEGER NOT NULL DEFAULT 0,
+             pinned INTEGER NOT NULL DEFAULT 0
+           )""",
+      )
+      db.execSQL("CREATE INDEX IF NOT EXISTS idx_assets_used ON assets(used_at)")
+    }
   }
 
   companion object {
     private const val DB_NAME = "notes_mirror.db"
-    private const val DB_VERSION = 1
+    private const val DB_VERSION = 2
+    /** 附件缓存上限：超了删到 TRIM_TO 以下 */
+    private const val ASSET_MAX_BYTES = 300L * 1024 * 1024
+    private const val ASSET_TRIM_TO_BYTES = 240L * 1024 * 1024
   }
 }

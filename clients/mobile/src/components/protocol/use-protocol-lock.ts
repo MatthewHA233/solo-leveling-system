@@ -1,11 +1,12 @@
 // ══════════════════════════════════════════════
 // 协议志（手机）· 协议的数据：协议列表 + 电脑上进行中的一局 + 今天的各局
 //   对应桌面端 components/protocol/lock/use-protocol-lock.ts。
-//   改名先落本地（界面立刻有反应）再写电脑，失败整表重拉；局的状态以电脑为准（电脑执行拦截、到点结束）。
+//   协议列表读手机本机的协议志（和电脑互相同步，电脑不在也有）；改名先落界面再写库，失败整表重拉。
+//   局的状态以电脑为准（电脑执行拦截、到点结束），经局域网问电脑。
 //   差异：
 //     - 电脑不会把「这一局变了」推给手机：页面开着、应用在前台时每 30 秒问一次，回到前台马上问一次；
 //     - 今天的感知数据（算有效时长）拿不到，不拉；
-//     - 连不上电脑单独记一个 offline，界面显示「电脑连不上」和重试，已经读到的列表留着；
+//     - 连不上电脑单独记一个 offline，界面显示「电脑连不上」和重试，协议列表照常（本机的）；
 //     - 删掉协议后叫原生重拉一份（手机执行照它）。
 // ══════════════════════════════════════════════
 
@@ -80,17 +81,17 @@ export function useProtocolLock(): ProtocolLockData {
   }, [])
 
   const reload = useCallback(async () => {
-    try {
-      const [list] = await Promise.all([fetchProtocols(), refreshSessions()])
-      if (!alive.current) return
-      setProtocols(list)
+    // 列表是本机的，局要问电脑：分开等，电脑连不上不挡列表
+    const [list, sessions] = await Promise.allSettled([fetchProtocols(), refreshSessions()])
+    if (!alive.current) return
+    if (list.status === 'fulfilled') setProtocols(list.value)
+    const failed = list.status === 'rejected' ? list.reason : sessions.status === 'rejected' ? sessions.reason : null
+    if (failed) report(failed)
+    else {
       setError(null)
       succeeded()
-    } catch (e) {
-      report(e)
-    } finally {
-      if (alive.current) setLoading(false)
     }
+    setLoading(false)
   }, [refreshSessions, report, succeeded])
 
   useEffect(() => { void reload() }, [reload])

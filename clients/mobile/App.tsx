@@ -16,6 +16,7 @@ import DayNightScreen from './src/screens/DayNightScreen'
 import PerceptionScreen from './src/screens/PerceptionScreen'
 import NotesScreen from './src/screens/NotesScreen'
 import ProtocolScreen from './src/screens/ProtocolScreen'
+import VideoPlayerHost from './src/components/video/VideoPlayerHost'
 import { theme } from './src/theme'
 import { stopFairyAudio } from './src/components/fairy/useAudioPlayback'
 import { chatController } from './src/lib/agent/chat-controller'
@@ -24,7 +25,7 @@ import { useChatSelector } from './src/lib/agent/use-chat-controller'
 import './src/lib/syncserver'
 import { startNotesAutoSync } from './src/lib/notes/notes-sync'
 
-// 页面没有 props：录音计时、面板开关让 AppContent 重渲染时直接跳过它们
+// 页面没有 props（洪流域只有一个 active）：录音计时、面板开关让 AppContent 重渲染时直接跳过它们
 const StageDayNight = memo(DayNightScreen)
 const StageNotes = memo(NotesScreen)
 const StageProtocol = memo(ProtocolScreen)
@@ -49,6 +50,9 @@ function AppContent() {
   const partialText = useChatSelector((c) => c.partialText)
   const { height: H } = useWindowDimensions()
   const [tab, setTab] = useState<TabKey>('daynight')
+  // 洪流域是一个 WebView（电脑端的笔记界面）：第一次切过去才建，之后切走也不卸载，网页、打开的页面和光标都留着
+  const [notesVisited, setNotesVisited] = useState(false)
+  if (tab === 'torrent' && !notesVisited) setNotesVisited(true)
 
   // ── 全局语音手势状态 ──
   const [voiceActive, setVoiceActive] = useState(false)
@@ -122,11 +126,14 @@ function AppContent() {
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
       <View style={styles.body}>
+        {notesVisited && (
+          <View style={[StyleSheet.absoluteFill, tab !== 'torrent' && styles.offstage]} pointerEvents={tab === 'torrent' ? 'auto' : 'none'}>
+            <StageNotes active={tab === 'torrent'} />
+          </View>
+        )}
         {tab === 'daynight' ? (
           <StageDayNight />
-        ) : tab === 'torrent' ? (
-          <StageNotes />
-        ) : tab === 'protocol' ? (
+        ) : tab === 'torrent' ? null : tab === 'protocol' ? (
           <StageProtocol />
         ) : (
           <StagePerception />
@@ -149,6 +156,9 @@ function AppContent() {
       {/* 暗影体临时面板：顶部拖拽调高，点击外部收起 */}
       <AgentPanel visible={panelOpen} onClose={() => setPanelOpen(false)} />
 
+      {/* 视频播放器（全屏）和放不了时底下那一行：存储空间 → 视频、笔记里点转录的时间叫出来 */}
+      <VideoPlayerHost />
+
       {/* 按住说话手势浮层（最顶层）；fairy 回家后中央球再现身 */}
       <VoiceGestureOverlay
         visible={voiceActive}
@@ -169,6 +179,10 @@ const styles = StyleSheet.create({
   body: {
     flex: 1,
     backgroundColor: theme.bg,
+  },
+  // 洪流域切走时：不卸载，只是看不见、点不到（别的页面画在它上面）
+  offstage: {
+    opacity: 0,
   },
 })
 

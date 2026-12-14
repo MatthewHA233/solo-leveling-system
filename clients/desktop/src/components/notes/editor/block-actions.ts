@@ -9,6 +9,8 @@ export interface NoteBlockActions {
   readonly openMoveTo: (blockIds: readonly string[]) => void
   /** 把选中的词原地标成锚点（Ctrl+Shift+R）：已经有同名的锚点就用它，没有就新建 */
   readonly makeAnchorFromSelection?: () => void
+  /** 打开正文的右键菜单（NoteContextMenu）。只有手机里有：那里长按是系统的选字，菜单从键盘上面那一条的「更多」开 */
+  readonly openMenu?: (x: number, y: number) => void
 }
 
 export const NoteBlockActionsContext = createContext<NoteBlockActions | null>(null)

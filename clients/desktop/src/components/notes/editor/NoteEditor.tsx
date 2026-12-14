@@ -7,6 +7,7 @@
 // ══════════════════════════════════════════════
 
 import '@blocknote/mantine/style.css'
+import { NOTE_EDITOR_THEME } from './editor-theme'
 import { useCallback, useContext, useEffect, useMemo, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { filterSuggestionItems, fragmentToBlocks, insertOrUpdateBlockForSlashMenu } from '@blocknote/core'
 import { zh } from '@blocknote/core/locales'
@@ -24,7 +25,8 @@ import { makeImageFilePanel } from './ImageFilePanel'
 import PageIcon from '../PageIcon'
 import { ancestorsOf, blocksToText, pageTitle } from '../note-model'
 import { guardSuggestionScroll } from './suggestion-scroll-guard'
-import { announceIndexChanged, getNotePagesMap, openNotePage, setBlockDropHandler } from '../notes-store'
+import { announceIndexChanged, flushOpenPage, getNotePagesMap, openNotePage, setBlockDropHandler } from '../notes-store'
+import { baseOf, saveEdited } from '../page-sync'
 import { NoteSideMenu } from './BlockActionsMenu'
 import { NoteContextMenu } from './NoteContextMenu'
 import { AnchorHoverPanel } from './AnchorHoverPanel'
@@ -36,6 +38,8 @@ import { insertColumns, noteDropCursor } from './columns'
 import { noteSchema, type NoteEditorInstance, type NotePartialBlock } from './note-schema'
 import { insertAnchorIntentAndPick } from './anchor-intent'
 import { CJK_SLASH, isEmptyLine, withPinyinAliases } from './slash-aliases'
+import { TOUCH_NOTES } from '../touch-notes'
+import { TouchEditTail, TouchEditTools } from './touch-edit-tools'
 import {
   insertThought, removeSelectionFromThought, removeThought,
   placeCursor, ThoughtExtension, thoughtsLightingSelection, thoughtWordsAtSelection,
@@ -280,6 +284,8 @@ export default function NoteEditor({ pageId, pageKind, initialContent, readOnly,
   // ── 块菜单（⋮⋮）里要碰页面 / 网络的动作 ──
 
   const [moveReq, setMoveReq] = useState<{ blockIds: readonly string[]; anchor: DOMRect } | null>(null)
+  // 正文的右键菜单开在哪（手机上从键盘上面那一条的「更多」开，见 actions.openMenu）
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null)
 
   const duplicate = useCallback((blockIds: readonly string[]) => {
     const blocks = blockIds.map((id) => editor.getBlock(id)).filter((b) => b !== undefined)
@@ -316,10 +322,11 @@ export default function NoteEditor({ pageId, pageKind, initialContent, readOnly,
     const blocks = blockIds.map((id) => editor.getBlock(id)).filter((b) => b !== undefined)
     if (blocks.length === 0) return
     try {
-      // 追加到目标页末尾（那一页此刻没打开，直接改它存着的正文）；先写成功再从这里删
+      // 追加到目标页末尾（直接改它存着的正文；开着的话先让它存掉，存的时候带着读到的那一版，见 page-sync.ts）；先写成功再从这里删
+      await flushOpenPage(targetId)
       const target = await fetchNotePage(targetId)
       const content = [...target.content, ...blocks.map(withoutIds)]
-      await updateNotePage(targetId, { content, contentText: blocksToText(content) })
+      await saveEdited(targetId, baseOf(target), content)
       editor.removeBlocks(blocks.map((b) => b.id))
     } catch (e) {
       onError(`移动失败：${e instanceof Error ? e.message : String(e)}`)
@@ -367,11 +374,12 @@ export default function NoteEditor({ pageId, pageKind, initialContent, readOnly,
       setMoveReq({ blockIds, anchor })
     },
     makeAnchorFromSelection: () => { void makeAnchorFromSelection() },
+    // 手机上长按正文是系统的选字和复制粘贴，右键菜单改从键盘上面那一条的「更多」开（touch-edit-tools.tsx）
+    ...(TOUCH_NOTES ? { openMenu: (x: number, y: number) => setCtxMenu({ x, y }) } : {}),
   }), [duplicate, turnIntoPage, makeAnchorFromSelection])
 
   // 右键：不要浏览器自带的那个菜单，换成照 Notion 的块菜单（NoteContextMenu.tsx）。
   //   点在已有的选区里面：选区不动，菜单作用在选中的东西上；点在别处：先把光标落到点的位置。
-  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null)
   const openContextMenu = (e: MouseEvent<HTMLDivElement>) => {
     const view = editor.prosemirrorView
     if (!view || !(e.target instanceof Node) || !view.dom.contains(e.target)) return
@@ -408,12 +416,13 @@ export default function NoteEditor({ pageId, pageKind, initialContent, readOnly,
 
   return (
     <NoteBlockActionsContext.Provider value={readOnly ? null : actions}>
-      <div onKeyDownCapture={onKeyDownCapture} onContextMenu={readOnly ? undefined : openContextMenu}>
+      {/* 手机上不接长按：那里长按是系统的选字、复制粘贴，菜单从键盘上面那一条的「更多」开 */}
+      <div onKeyDownCapture={onKeyDownCapture} onContextMenu={readOnly || TOUCH_NOTES ? undefined : openContextMenu}>
         {/* 锚点意图画的线和箭头（手画的样子），叠在正文上 */}
         <IntentInk />
         <BlockNoteView
           editor={editor}
-          theme="dark"
+          theme={NOTE_EDITOR_THEME}
           editable={!readOnly}
           slashMenu={false}
           sideMenu={false}
@@ -459,9 +468,13 @@ export default function NoteEditor({ pageId, pageKind, initialContent, readOnly,
 function NoteFormattingToolbar() {
   return (
     <FormattingToolbar>
+      {TOUCH_NOTES && <TouchEditTools key="touchTools" />}
+      {TOUCH_NOTES && <AnchorButton key="anchorButton" />}
+      {TOUCH_NOTES && <ThoughtButton key="thoughtButton" />}
       {getFormattingToolbarItems()}
-      <ThoughtButton key="thoughtButton" />
-      <AnchorButton key="anchorButton" />
+      {!TOUCH_NOTES && <ThoughtButton key="thoughtButton" />}
+      {!TOUCH_NOTES && <AnchorButton key="anchorButton" />}
+      {TOUCH_NOTES && <TouchEditTail key="touchTail" />}
     </FormattingToolbar>
   )
 }

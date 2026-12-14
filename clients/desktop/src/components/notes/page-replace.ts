@@ -3,9 +3,9 @@
 //   一个词被样式切成了两段（一半标了锚点、一半没标）的不换，数出来告诉调用方。
 //   不开编辑器：读出整页、改、存回；正开着的那一页先存掉没存的改动，改完让它重读。
 
-import { fetchNotePage, updateNotePage } from '../../lib/notes-api'
-import { blocksToText } from './note-model'
-import { announceIndexChanged, announcePageReplaced, flushOpenPage } from './notes-store'
+import { fetchNotePage } from '../../lib/notes-api'
+import { announceIndexChanged, flushOpenPage } from './notes-store'
+import { baseOf, saveEdited } from './page-sync'
 
 interface Block {
   id?: string
@@ -65,8 +65,8 @@ export async function replaceInPage(pageId: string, find: string, replace: strin
   const tally = { replaced: 0, blocks: 0, split: 0 }
   const content = walk(page.content as Block[], find, replace, blockId, tally)
   if (tally.replaced > 0) {
-    await updateNotePage(pageId, { content, contentText: blocksToText(content) })
-    announcePageReplaced(pageId)
+    // 带着读到的那一版存（期间别处改过就合并，page-sync.ts）
+    await saveEdited(pageId, baseOf(page), content)
     announceIndexChanged()
   }
   return tally

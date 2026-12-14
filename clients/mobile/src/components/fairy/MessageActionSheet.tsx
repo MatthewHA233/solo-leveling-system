@@ -1,6 +1,7 @@
 // ══════════════════════════════════════════════
-// 长按消息的菜单：复制 / 查看本轮请求
-// 桌面端可以直接选中文字复制；手机端的 selectable Text 在流式更新和横向滚动里不稳，统一走长按菜单
+// 长按消息的菜单：复制 / 重新发送 / 查看本轮请求
+// 桌面端可以直接选中文字复制，复制和重新发送是气泡下面停上去才出的小键；
+// 手机端的 selectable Text 在流式更新和横向滚动里不稳，也没有「停上去」，统一走长按菜单
 // ══════════════════════════════════════════════
 
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native'
@@ -17,13 +18,17 @@ export function copyableText(message: FairyMessage): string {
   return message.summary || message.content || message.audio?.transcript || ''
 }
 
-export default function MessageActionSheet({ message, onClose, onDebug, onOmniDebug }: {
+export default function MessageActionSheet({ message, onClose, onDebug, onOmniDebug, onResend }: {
   message: FairyMessage | null
   onClose: () => void
   onDebug?: (snapshots: readonly ApiRequestSnapshot[]) => void
   onOmniDebug?: (info: OmniDebugInfo) => void
+  /** 主人那句的「重新发送」（排着队的不给；语音那句要有转写，桌面端同样） */
+  onResend?: (messageId: string) => void
 }) {
   const text = message ? copyableText(message) : ''
+  const canResend = !!message && !!onResend && message.role === 'user' && !message.queued
+    && (message.audio ? !!message.audio.transcript : message.content.trim().length > 0 || !!message.images?.length)
   const snapshots = message?.debugSnapshots
   const omniInfo = message?.omniDebugInfo
 
@@ -39,13 +44,16 @@ export default function MessageActionSheet({ message, onClose, onDebug, onOmniDe
       <Pressable style={styles.backdrop} onPress={onClose}>
         <Pressable style={styles.card} onPress={() => {}}>
           {text.length > 0 && <Item label="复制" onPress={copy} />}
+          {canResend && message && onResend && (
+            <Item label="重新发送" onPress={() => { onClose(); onResend(message.id) }} />
+          )}
           {snapshots && onDebug && (
             <Item label="查看本轮 AI 请求" onPress={() => { onClose(); onDebug(snapshots) }} />
           )}
           {omniInfo && onOmniDebug && (
             <Item label="查看本轮 Omni 上下文" onPress={() => { onClose(); onOmniDebug(omniInfo) }} />
           )}
-          {text.length === 0 && !snapshots && !omniInfo && (
+          {text.length === 0 && !canResend && !snapshots && !omniInfo && (
             <View style={styles.item}><Text style={styles.empty}>这条消息没有可操作的内容</Text></View>
           )}
         </Pressable>

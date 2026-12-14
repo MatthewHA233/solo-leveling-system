@@ -2,29 +2,21 @@
 // Fairy 的想法卡片工具：查、记、改想法卡片（desktop src/lib/agent/agent-tools-thoughts.ts 的手机端）。
 //   都读写笔记里的想法卡片。三种：批注（插在某一页原文里的一句话，card_id 是批注 id）、单独写的（自己一页，
 //   card_id 是页面 id）、标成自己写的文章的页面（只能看，正文是模型写的梗概）。
-//   记卡走旧的记卡入口（/api/context/cards + /api/context/bindings），桌面端后端转进笔记：卡片是一页「单独写的」，
-//   Fairy 拟的锚点句先挂在卡片上游离着，主人整理时再归到锚点底下。改锚点句的工具在 note-tools.ts（UpdateAnchorSentence）。
-// 数据来源 ② 桌面端：笔记只在桌面端，手机上有一份镜像（lib/notes/notes-sync.ts）。
+//   卡片是一页「单独写的」，Fairy 拟的锚点句先挂在卡片上游离着，主人整理时再归到锚点底下。改锚点句的工具在 note-tools.ts（UpdateAnchorSentence）。
+// 数据来源：手机上的笔记库（lib/notes/notes-local-api.ts），和洪流域里的笔记网页读写同一份，在线离线一个样；
+//   写进库以后 lib/notes/notes-sync.ts 在后台推给电脑，开着那一页的网页会收到事件重读。
 //
-// 和 desktop 的不同都是因为隔着局域网：
-//   · GetThoughtCards 连不上电脑时读手机上的镜像，结果里写明是副本、截至哪次同步；改卡还是要连上电脑
-//   · CreateThoughtCard 两步之间断开时明确告诉模型卡已经建好，别再建一张
+// 和 desktop 的不同：
+//   · CreateThoughtCard 卡片先建在手机上；挂锚点句（游离句子只在电脑上有表）排队补发给电脑的记卡入口
+//     （/api/context/bindings），连上电脑、卡片建到电脑上以后才挂上
 //   · 时间按年月日时分秒自己拆，不靠 Hermes 解析「2026-12-09 10:20:00」
-//   · 写完发 CONTEXT_UPDATED_EVENT（桌面端是 solevup:context-updated 窗口事件），镜像收到就拉一轮
 // ══════════════════════════════════════════════
 
-import { DeviceEventEmitter } from 'react-native'
-import {
-  addBinding,
-  addContextCard,
-  isDesktopUnreachable,
-  updateContextCard,
-  type AnchorCategory,
-} from '../../desktop-api'
-import { fetchThoughts, type CardSentence, type ThoughtCard } from '../../notes-api'
-import { ensureNotesLoaded, getNotesSnapshot } from '../../notes/notes-sync'
+import type { AnchorCategory } from '../../desktop-api'
+import type { CardSentence } from '../../notes-api'
+import { createFairyThought, fetchThoughts, rewriteThoughtPage, type ThoughtCard } from '../../notes/notes-local-api'
+import { queueReplay } from '../../notes/notes-db'
 import { rewriteThoughtOnPage } from '../../../components/notes/thought-remove'
-import { CONTEXT_UPDATED_EVENT } from '../../ai/anchor-outbox'
 import type { Tool } from './types'
 
 /** 一次拉多少张（后端一页最多 500） */
@@ -56,29 +48,6 @@ async function fetchAllThoughts(): Promise<ThoughtCard[]> {
     before = page[page.length - 1].createdAt
   }
   return out
-}
-
-function clock(ms: number): string {
-  const d = new Date(ms)
-  const p = (n: number) => String(n).padStart(2, '0')
-  return `${d.getMonth() + 1} 月 ${d.getDate()} 日 ${p(d.getHours())}:${p(d.getMinutes())}`
-}
-
-/** 查卡用：电脑连得上读电脑上的；连不上、手机上有副本就读副本，note 是要写在结果最前面的说明 */
-async function readableThoughts(): Promise<{ cards: ThoughtCard[]; note: string }> {
-  try {
-    return { cards: await fetchAllThoughts(), note: '' }
-  } catch (e) {
-    if (!isDesktopUnreachable(e)) throw e
-    await ensureNotesLoaded()
-    const snap = getNotesSnapshot()
-    if (snap.thoughts.length === 0) throw e
-    const at = snap.status.lastSyncAt
-    return {
-      cards: [...snap.thoughts],
-      note: `（电脑连不上，下面是手机上的副本${at ? `，截至 ${clock(at)} 那次同步` : ''}；要改卡得等连上电脑）\n\n`,
-    }
-  }
 }
 
 /** 按 card_id 找一张（完整 id 或前缀）；找不到或前缀撞了返回要告诉模型的话 */
@@ -139,7 +108,6 @@ function cardBlock(c: ThoughtCard): string {
 // ── GetThoughtCards ──
 
 export const getThoughtCards: Tool = {
-  desktop: { read: '想法卡片' },
   definition: {
     type: 'function',
     function: {
@@ -169,8 +137,7 @@ export const getThoughtCards: Tool = {
     },
   },
   async execute(args) {
-    const loaded = await readableThoughts()
-    let cards = loaded.cards
+    let cards = await fetchAllThoughts()
     if (typeof args.days === 'number' && args.days > 0) {
       const cutoff = Date.now() - args.days * 86_400_000
       cards = cards.filter((c) => createdMs(c) >= cutoff)
@@ -178,16 +145,15 @@ export const getThoughtCards: Tool = {
     const cardId = text(args.card_id)
     if (cardId) cards = cards.filter((c) => c.id.startsWith(cardId))
     cards = cards.filter((c) => matchesKeyword(c, args.keyword))
-    if (cards.length === 0) return `${loaded.note}没有匹配的想法卡片`
+    if (cards.length === 0) return '没有匹配的想法卡片'
     const more = cards.length > SHOW_MAX ? `\n\n（共 ${cards.length} 张，只列了最近的 ${SHOW_MAX} 张，可用 keyword 或 days 缩小范围）` : ''
-    return loaded.note + cards.slice(0, SHOW_MAX).map(cardBlock).join('\n\n') + more
+    return cards.slice(0, SHOW_MAX).map(cardBlock).join('\n\n') + more
   },
 }
 
 // ── CreateThoughtCard ──
 
 export const createThoughtCard: Tool = {
-  desktop: { write: '记想法卡片' },
   definition: {
     type: 'function',
     function: {
@@ -238,19 +204,13 @@ export const createThoughtCard: Tool = {
         }).slice(0, MAX_SENTENCES)
       : []
 
-    const cardId = await addContextCard(body, undefined, undefined, sourceCardId, quote)
+    const card = await createFairyThought(body, { quote, sourceBvid: sourceCardId })
     if (anchors.length > 0) {
-      // 后端把这些句子挂到卡片上游离着
-      try {
-        await addBinding({ card_id: cardId, start_pos: 0, end_pos: body.length, selected_text: body, user_speech: body, anchors })
-      } catch (e) {
-        // 卡已经建好了。这里按普通失败返回的话，模型会以为没记上再建一张
-        DeviceEventEmitter.emit(CONTEXT_UPDATED_EVENT)
-        const reason = e instanceof Error ? e.message : String(e)
-        return `已记成想法卡片 ${cardId.slice(0, 8)}，但挂锚点句时失败（${reason}），锚点句可能没有挂上。不要重复记这张卡，如实告诉主人。正文：\n${body}`
-      }
+      // 电脑端记卡入口把这些句子挂到卡片上游离着；排在「建卡片」后面补发，发之前卡片 id 换成电脑上的
+      const binding = { card_id: card.id, start_pos: 0, end_pos: body.length, selected_text: body, user_speech: body, anchors }
+      await queueReplay('POST', '/api/context/bindings', JSON.stringify(binding))
     }
-    DeviceEventEmitter.emit(CONTEXT_UPDATED_EVENT)
+    const cardId = card.id
     const kw = anchors.map((a) => a.keyword).join('、')
     return `已记成想法卡片 ${cardId.slice(0, 8)}${kw ? `（锚点句：${kw}）` : ''}，正文：\n${body}`
   },
@@ -259,7 +219,6 @@ export const createThoughtCard: Tool = {
 // ── UpdateThoughtCard ──
 
 export const updateThoughtCard: Tool = {
-  desktop: { write: '改想法卡片' },
   definition: {
     type: 'function',
     function: {
@@ -292,9 +251,8 @@ export const updateThoughtCard: Tool = {
     if (card.origin === 'inline') {
       await rewriteThoughtOnPage(card.pageId, card.id, newText)
     } else {
-      await updateContextCard(card.id, newText)
+      await rewriteThoughtPage(card.id, newText)
     }
-    DeviceEventEmitter.emit(CONTEXT_UPDATED_EVENT)
     return `已更新想法卡片 ${card.id.slice(0, 8)}（${whereLabel(card)}），新正文：\n${newText}`
   },
 }

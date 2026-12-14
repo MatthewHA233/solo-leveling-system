@@ -8,6 +8,7 @@ import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.ReadableMap
 import com.solevup.mobile.sync.SyncRuntime
+import com.solevup.mobile.watch.WatchEnforcer
 
 /**
  * SolevupDb 桥接 —— Phase 0：只暴露 ping / deviceId / stats，验证 SQLite 跑通。
@@ -1022,6 +1023,27 @@ class SolevupDbModule(private val reactContext: ReactApplicationContext) :
       for (id in db.cleanupEmptyChatSessions(exceptId)) arr.pushString(id)
       promise.resolve(arr)
     } catch (e: Throwable) { promise.reject("SESSION_CLEANUP_FAILED", e.message, e) }
+  }
+
+  // ── 协议志：协议、章程、监督规则、预设（手机上的一份，规则见 ProtocolStore.kt 文件头） ──
+
+  /**
+   * 照电脑端 protocols_api.rs 的路径处理一次调用，回 { success, data, error } 的 JSON 文本（src/lib/protocol/protocol-call.ts 用）。
+   * 写成功后直推电脑，并叫手机执行那一层重读。删协议时带上手机此刻正在执行的规则（把关用）
+   */
+  @ReactMethod
+  fun protocolCall(method: String, path: String, body: String?, promise: Promise) {
+    try {
+      val ctx = reactContext.applicationContext
+      val deleting = method.equals("DELETE", ignoreCase = true) && path.startsWith("/api/protocols/")
+      val enforcing = if (deleting) runCatching { WatchEnforcer.enforcingRuleIds(ctx) }.getOrDefault(emptySet()) else emptySet()
+      val r = ProtocolStore.call(db.writableDatabase, method, path, body, enforcing)
+      if (r.wrote) {
+        SyncRuntime.notifyLocalChange()
+        runCatching { WatchEnforcer.refresh(ctx) }
+      }
+      promise.resolve(r.json)
+    } catch (e: Throwable) { promise.reject("SOLEVUPDB_PROTOCOL_FAILED", e.message, e) }
   }
 
   companion object {

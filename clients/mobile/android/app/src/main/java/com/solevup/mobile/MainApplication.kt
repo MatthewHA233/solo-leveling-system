@@ -14,11 +14,13 @@ import com.solevup.mobile.net.AppProxy
 import com.solevup.mobile.net.NetworkPackage
 import com.solevup.mobile.perception.PerceptionPackage
 import com.solevup.mobile.solevupdb.SolevupDbPackage
+import com.solevup.mobile.storage.StoragePackage
 import com.solevup.mobile.sync.SyncRuntime
 import com.solevup.mobile.syncclient.SyncClientPackage
 import com.solevup.mobile.syncserver.SyncServerPackage
 import com.solevup.mobile.omni.OmniPackage
 import com.solevup.mobile.updater.UpdaterPackage
+import com.solevup.mobile.videos.VideosPackage
 import com.solevup.mobile.voice.VoicePackage
 import com.solevup.mobile.watch.WatchPackage
 
@@ -41,6 +43,8 @@ class MainApplication : Application(), ReactApplication {
           add(NotesMirrorPackage())
           add(NetworkPackage())
           add(WatchPackage())
+          add(StoragePackage())
+          add(VideosPackage())
         },
     )
   }

@@ -9,6 +9,8 @@
 //          只拦名单里的），由前端在浮岛进入时段时申请（island_lock_sync），做完 / 到点 / 不该锁了就结束
 //   监督规则到点也是开一局（watch_rules.rs 算出此刻该管什么）：protocol_id = "rule:<规则 id>"，同样是锁名单模式
 //   执行复用专注锁（focus_lock.rs）：网站走 Chrome 扩展（全拦 + 白名单放行），应用走前台窗口监控
+//   协议跟着局域网同步走（protocol_sync.rs），局只从电脑单向给手机；protocols_delete 的把关手机端照搬了一份
+//   （solevupdb/ProtocolStore.kt protocolsDelete），改规则要同时改两端
 // ══════════════════════════════════════════════
 
 use chrono::{Duration, Local, NaiveDateTime, TimeZone};
@@ -319,7 +321,8 @@ pub(crate) fn init_protocol_tables(conn: &Connection) -> Result<(), String> {
             planned_end_at TEXT,
             ended_at TEXT,
             end_reason TEXT,
-            stop_requested_at TEXT
+            stop_requested_at TEXT,
+            updated_at TEXT NOT NULL DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS idx_protocol_sessions_started ON protocol_sessions(started_at);
         CREATE INDEX IF NOT EXISTS idx_protocol_sessions_open ON protocol_sessions(ended_at);
@@ -358,7 +361,9 @@ pub(crate) fn init_protocol_tables(conn: &Connection) -> Result<(), String> {
     crate::protocol_charter::init_charter_tables(conn)?;
     crate::watch_rules::init_watch_tables(conn)?;
     crate::watch_usage::init_usage_table(conn)?;
-    crate::protocol_pass::init_pass_table(conn)
+    crate::protocol_pass::init_pass_table(conn)?;
+    // 进同步要的列（老库补上）：章程各版的 uid、局的 updated_at
+    crate::protocol_sync::init_sync_columns(conn)
 }
 
 // ── 应用分类：一个应用（exe 名）挂哪几个活动标签 ──
@@ -585,13 +590,25 @@ pub(crate) fn current_session(conn: &Connection) -> Result<Option<ProtocolSessio
 }
 
 fn end_session(conn: &Connection, id: &str, reason: &str, ended_at: &str) -> Result<(), String> {
-    conn.execute(
-        "UPDATE protocol_sessions SET ended_at = ?2, end_reason = ?3 WHERE id = ?1 AND ended_at IS NULL",
-        params![id, ended_at, reason],
-    )
-    .map_err(|e| e.to_string())?;
+    let n = conn
+        .execute(
+            &format!(
+                "UPDATE protocol_sessions SET ended_at = ?2, end_reason = ?3, updated_at = {} WHERE id = ?1 AND ended_at IS NULL",
+                crate::protocol_sync::bumped("updated_at", "?4"),
+            ),
+            params![id, ended_at, reason, fmt_time(now())],
+        )
+        .map_err(|e| e.to_string())?;
+    if n > 0 {
+        session_changed();
+    }
     // 这一局开着的小道跟着收掉
     crate::protocol_pass::close_for_session(conn, id, ended_at)
+}
+
+/// 局有变化（开局、申请结束、撤回、结束、小道改了规则）：局单向同步给手机（protocol_sync.rs），推一次
+pub(crate) fn session_changed() {
+    crate::sync_engine::note_local_change();
 }
 
 // ── 协议 CRUD / 开局 / 结束 ──
@@ -651,9 +668,12 @@ impl Database {
             .map(|m| m.clamp(0, MAX_DAILY_TARGET_MIN))
             .unwrap_or(current.daily_target_min);
         conn.execute(
-            "UPDATE protocols SET name = ?2, intent = ?3, apps = ?4, sites = ?5, strength = ?6,
-                 daily_target_min = ?7, updated_at = ?8
-             WHERE id = ?1",
+            &format!(
+                "UPDATE protocols SET name = ?2, intent = ?3, apps = ?4, sites = ?5, strength = ?6,
+                     daily_target_min = ?7, updated_at = {}
+                 WHERE id = ?1",
+                crate::protocol_sync::bumped("updated_at", "?8"),
+            ),
             params![id, name, intent, to_json(&apps)?, to_json(&sites)?, strength.as_str(), target, fmt_time(now())],
         )
         .map_err(|e| e.to_string())?;
@@ -678,8 +698,12 @@ impl Database {
                 });
             }
         }
+        // 删除也算一次改动（updated_at 跟着挪），同步到对端才认得出是新的
         conn.execute(
-            "UPDATE protocols SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+            &format!(
+                "UPDATE protocols SET deleted_at = ?2, updated_at = {} WHERE id = ?1 AND deleted_at IS NULL",
+                crate::protocol_sync::bumped("updated_at", "?2"),
+            ),
             params![id, fmt_time(now())],
         )
         .map_err(|e| e.to_string())?;
@@ -733,11 +757,12 @@ impl Database {
         let rules_json = serde_json::to_string(&rules).map_err(|e| e.to_string())?;
         let id = Uuid::new_v4().to_string();
         conn.execute(
-            "INSERT INTO protocol_sessions (id, protocol_id, protocol_name, rules, started_at, planned_end_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO protocol_sessions (id, protocol_id, protocol_name, rules, started_at, planned_end_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?5)",
             params![id, protocol.id, protocol.name, rules_json, fmt_time(started), planned_end],
         )
         .map_err(|e| e.to_string())?;
+        session_changed();
         get_session(&conn, &id)?.ok_or_else(|| "新开的一局没读到".to_string())
     }
 
@@ -844,11 +869,12 @@ impl Database {
         let rules_json = serde_json::to_string(&rules).map_err(|e| e.to_string())?;
         let id = Uuid::new_v4().to_string();
         conn.execute(
-            "INSERT INTO protocol_sessions (id, protocol_id, protocol_name, rules, started_at, planned_end_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO protocol_sessions (id, protocol_id, protocol_name, rules, started_at, planned_end_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?5)",
             params![id, protocol_id, name, rules_json, fmt_time(t), planned_end],
         )
         .map_err(|e| e.to_string())?;
+        session_changed();
         let session = get_session(&conn, &id)?.ok_or_else(|| "新开的一局没读到".to_string())?;
         Ok(IslandLockSyncResult { state: "started", reason: None, session: Some(session), changed: true })
     }
@@ -866,10 +892,14 @@ impl Database {
             }
         } else if session.stop_requested_at.is_none() {
             conn.execute(
-                "UPDATE protocol_sessions SET stop_requested_at = ?2 WHERE id = ?1",
+                &format!(
+                    "UPDATE protocol_sessions SET stop_requested_at = ?2, updated_at = {} WHERE id = ?1",
+                    crate::protocol_sync::bumped("updated_at", "?2"),
+                ),
                 params![session.id, fmt_time(t)],
             )
             .map_err(|e| e.to_string())?;
+            session_changed();
             return get_session(&conn, &session.id)?.ok_or_else(|| "这一局没读到".to_string());
         } else if session.can_stop_at.as_deref().and_then(parse_time).is_some_and(|ready| t < ready) {
             return Ok(session);
@@ -884,10 +914,14 @@ impl Database {
         let conn = self.conn.lock().await;
         let session = current_session(&conn)?.ok_or_else(|| "没有进行中的局".to_string())?;
         conn.execute(
-            "UPDATE protocol_sessions SET stop_requested_at = NULL WHERE id = ?1",
-            params![session.id],
+            &format!(
+                "UPDATE protocol_sessions SET stop_requested_at = NULL, updated_at = {} WHERE id = ?1",
+                crate::protocol_sync::bumped("updated_at", "?2"),
+            ),
+            params![session.id, fmt_time(now())],
         )
         .map_err(|e| e.to_string())?;
+        session_changed();
         get_session(&conn, &session.id)?.ok_or_else(|| "这一局没读到".to_string())
     }
 

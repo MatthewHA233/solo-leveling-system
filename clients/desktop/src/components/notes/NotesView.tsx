@@ -8,18 +8,19 @@ import { listen } from '@tauri-apps/api/event'
 import { TipLayer } from '../Tooltip'
 import './notes.css'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ArrowLeft, ArrowRight, FilePlus2, History, Library, Maximize2, MessageSquareQuote, PanelLeft, RotateCw, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, FilePlus2, GitCompareArrows, History, Library, Maximize2, MessageSquareQuote, PanelLeft, RotateCw, X } from 'lucide-react'
 import { emptyNoteTrash, fetchAnchorBacklinks, fetchAnchorContexts, fetchAnchorSentences, fetchAnchorStats, purgeNotePage, type NotePageKind } from '../../lib/notes-api'
 import { useConfirm } from '../../hooks/useConfirm'
 import { ancestorsOf, subtreeIds } from './note-model'
 import NotePageView from './NotePageView'
 import AnchorTimelineView, { TIMELINE_VIEW } from './AnchorTimelineView'
 import ContextLibraryView from './ContextLibraryView'
+import ConflictsView, { CONFLICTS_VIEW } from './ConflictsView'
 import DocLibraryView from './DocLibraryView'
 import NoteSearch from './NoteSearch'
 import NoteSidebar, { CONTEXTS_VIEW, DOCS_VIEW, THOUGHTS_VIEW } from './NoteSidebar'
 import NoteTrash from './NoteTrash'
-import { announceIndexChanged, NOTES_ANCHOR_UNUSED_EVENT, NOTES_INDEX_CHANGED_EVENT, NOTES_OPEN_EVENT, registerUnlinkAsker } from './notes-store'
+import { announceIndexChanged, announceRemoteChanged, NOTES_ANCHOR_UNUSED_EVENT, NOTES_INDEX_CHANGED_EVENT, NOTES_OPEN_EVENT, registerUnlinkAsker } from './notes-store'
 import { fillMissingContextPages } from './context-autofill'
 import { pageTitle } from './note-model'
 import DomainView, { DOMAINS_VIEW } from './DomainView'
@@ -57,22 +58,30 @@ const SPECIAL_TITLES: Readonly<Record<string, { readonly title: string; readonly
   [CONTEXTS_VIEW]: { title: '语境库·B站', icon: <Library size={12} /> },
   [DOCS_VIEW]: { title: '本地笔记', icon: <Library size={12} /> },
   [TIMELINE_VIEW]: { title: '锚点回溯', icon: <History size={12} /> },
+  [CONFLICTS_VIEW]: { title: '同步冲突', icon: <GitCompareArrows size={12} /> },
 }
 
-export default function NotesView({ active = true }: {
+export default function NotesView({ active = true, compact = false }: {
   /** 笔记面板此刻是不是主舞台上显示的那一块（不是的时候不抢全局快捷键） */
   readonly active?: boolean
+  /** 窄屏（手机里的笔记网页传进来，src/notes-mobile）：左栏是盖在正文上的抽屉，默认收着、打开页面就收；右边那一栏不分开。电脑端不传 */
+  readonly compact?: boolean
 }) {
   const tree = useNoteTree()
   const [selectedId, setSelectedId] = useState<string | null>(loadSelected)
   // 左栏收起来：正文和树状图占满整块。记在这台电脑上
   const [sideHidden, setSideHidden] = useState<boolean>(() => {
+    if (compact) return true
     try { return localStorage.getItem('notes.sideHidden') === '1' } catch { return false }
   })
   const toggleSide = () => setSideHidden((cur) => {
-    try { localStorage.setItem('notes.sideHidden', cur ? '0' : '1') } catch { /* 记不下来就这次有效 */ }
+    if (!compact) {
+      try { localStorage.setItem('notes.sideHidden', cur ? '0' : '1') } catch { /* 记不下来就这次有效 */ }
+    }
     return !cur
   })
+  // 窄屏的抽屉：在左栏里点一下就收（点的就是正开着的那一页也收；换了页的情况见下面的 useEffect）
+  const closeDrawer = () => { if (compact) setSideHidden(true) }
   const [expanded, setExpanded] = useState<Set<string>>(loadExpanded)
   const [searchOpen, setSearchOpen] = useState(false)
   const [trashAnchor, setTrashAnchor] = useState<HTMLElement | null>(null)
@@ -193,7 +202,7 @@ export default function NotesView({ active = true }: {
   // 正在看哪个领域的树状图（那个锚点没了就落回「树状锚点域」）
   const mapAnchor = anchorOfMapView(selectedId)
   const mapMissing = mapAnchor != null && !tree.loading && index.byId.get(mapAnchor)?.kind !== 'anchor'
-  const isSpecial = selectedId === THOUGHTS_VIEW || selectedId === CONTEXTS_VIEW || selectedId === DOCS_VIEW || selectedId === TIMELINE_VIEW || selectedId === DOMAINS_VIEW || mapAnchor != null
+  const isSpecial = selectedId === THOUGHTS_VIEW || selectedId === CONTEXTS_VIEW || selectedId === DOCS_VIEW || selectedId === TIMELINE_VIEW || selectedId === CONFLICTS_VIEW || selectedId === DOMAINS_VIEW || mapAnchor != null
   // 实际显示的：两个固定入口照用；页面还在（或是从回收站点开的）就用它，否则落到第一个顶层页面
   //（首次进来 / 被删 / 本机记的 id 失效都走这条）
   const currentId = mapMissing ? DOMAINS_VIEW : tree.loading || isSpecial || (selectedId != null && (index.byId.has(selectedId) || viewingTrashed === selectedId))
@@ -220,11 +229,17 @@ export default function NotesView({ active = true }: {
     window.addEventListener(NOTES_INDEX_CHANGED_EVENT, onChanged)
     // 后端自己往笔记里写了东西（Fairy 记想法卡片走的旧入口）：照样通知一遍
     const unlisten = listen('notes:index-changed', () => announceIndexChanged())
+    // 手机改了笔记（api.rs access_guard 发的）：页面树、索引重拉，开着那几页的编辑器重读（没存的先合上去）
+    const unlistenRemote = listen<{ page_ids?: unknown }>('notes:remote-changed', (e) => {
+      const ids = Array.isArray(e.payload?.page_ids) ? e.payload.page_ids.filter((x): x is string => typeof x === 'string') : []
+      announceRemoteChanged(ids)
+    })
     return () => {
       alive = false
       if (timer != null) window.clearTimeout(timer)
       window.removeEventListener(NOTES_INDEX_CHANGED_EVENT, onChanged)
       void unlisten.then((off) => off())
+      void unlistenRemote.then((off) => off())
     }
   }, [])
 
@@ -272,7 +287,7 @@ export default function NotesView({ active = true }: {
   }, [index, expandMany])
 
   const open = useCallback((id: string, blockId?: string, side = false) => {
-    if (id === THOUGHTS_VIEW || id === CONTEXTS_VIEW || id === DOCS_VIEW || id === TIMELINE_VIEW || id === DOMAINS_VIEW || anchorOfMapView(id) != null) {
+    if (id === THOUGHTS_VIEW || id === CONTEXTS_VIEW || id === DOCS_VIEW || id === TIMELINE_VIEW || id === CONFLICTS_VIEW || id === DOMAINS_VIEW || anchorOfMapView(id) != null) {
       setViewingTrashed(null)
       setSelectedId(id)
       return
@@ -280,7 +295,7 @@ export default function NotesView({ active = true }: {
     // 放到右边那一栏的三种情况：正看着树状图；按着 Ctrl 点的；主人正在右边那一栏里操作（那一栏里打开什么都换掉那一栏）
     const click = lastClick.current
     const fresh = performance.now() - click.at < CLICK_FRESH_MS
-    if (side || inMapRef.current || (fresh && click.ctrl) || (splitOpen.current && paneActive.current)) {
+    if (!compact && (side || inMapRef.current || (fresh && click.ctrl) || (splitOpen.current && paneActive.current))) {
       // 右边那一栏也有自己的「上一个 / 下一个」：在它里面看过的页面排成一串
       const t = splitTrail.current
       if (t.list[t.at] !== id) {
@@ -291,7 +306,7 @@ export default function NotesView({ active = true }: {
       return
     }
     openFull(id, blockId)
-  }, [openFull])
+  }, [openFull, compact])
 
   // 编辑器里的链接块 / @页面 / # 引用 / 面包屑点了：切过去（带着块 id 就再跳到那一块）
   useEffect(() => {
@@ -461,6 +476,9 @@ export default function NotesView({ active = true }: {
     setSelectedId(id)
   }, [])
 
+  // 窄屏的抽屉：不管从哪儿（左栏、搜索、回收站、正文里的链接）换了一页，都收起来
+  useEffect(() => { if (compact) setSideHidden(true) }, [compact, currentId])
+
   // 现在是不是在看某个领域的树状图（open 里要用：在图里打开的页面放到右边那一栏）
   inMapRef.current = anchorOfMapView(currentId) != null
   splitOpen.current = split != null
@@ -468,19 +486,21 @@ export default function NotesView({ active = true }: {
 
   return (
     <NoteTreeContext.Provider value={tree}>
-    <div className="nt-root" data-side-hidden={sideHidden ? '1' : undefined}>
+    <div className="nt-root" data-side-hidden={sideHidden ? '1' : undefined} data-compact={compact ? '1' : undefined}>
+      {compact && !sideHidden && <div className="nt-side-mask" onClick={toggleSide} />}
       <NoteSidebar
         tree={tree}
         anchorRefs={anchorRefs}
         selectedId={currentId}
         expanded={expanded}
         onToggleExpand={toggleExpand}
-        onSelect={(id) => open(id)}
+        onSelect={(id) => { open(id); closeDrawer() }}
         onCreate={create}
         onTrash={(id) => { void trash(id) }}
         onOpenSearch={() => setSearchOpen(true)}
         trashOpen={trashAnchor != null}
         onToggleTrash={(anchor) => setTrashAnchor((cur) => (cur ? null : anchor))}
+        onClose={compact ? () => setSideHidden(true) : undefined}
       />
 
       <main className="nt-main">
@@ -532,6 +552,8 @@ export default function NotesView({ active = true }: {
           <ContextLibraryView />
         ) : currentId === DOCS_VIEW ? (
           <DocLibraryView />
+        ) : currentId === CONFLICTS_VIEW ? (
+          <ConflictsView />
         ) : currentId === TIMELINE_VIEW ? (
           <AnchorTimelineView index={index} topbarHost={barHost} active={active} />
         ) : currentId === DOMAINS_VIEW || anchorOfMapView(currentId) != null ? (
@@ -559,7 +581,7 @@ export default function NotesView({ active = true }: {
             onRevealChildren={revealChildren}
           />
         ) : (
-          <div className="nt-page-empty">
+          <div className="nt-page-empty" data-loading={tree.loading ? '1' : undefined}>
             {tree.loading ? '正在读取笔记…' : (
               <div className="nt-empty-card">
                 <div className="nt-empty-title">还没有笔记</div>

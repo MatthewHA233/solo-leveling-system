@@ -159,6 +159,16 @@ export function IconCopy(p: IconProps) {
   )
 }
 
+/** 重试 / 重新发送（lucide RotateCcw） */
+export function IconRetry(p: IconProps) {
+  return (
+    <Base {...p}>
+      <Path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+      <Path d="M3 3v5h5" />
+    </Base>
+  )
+}
+
 /** 播放 / 暂停是实心的 */
 export function IconPlay({ size = 11, color }: IconProps) {
   return (

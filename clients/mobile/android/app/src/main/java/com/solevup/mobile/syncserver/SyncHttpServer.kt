@@ -26,6 +26,8 @@ import java.io.FileInputStream
  *   GET  /api/sync/chat-audio?path=<会话 id>/<文件名>.wav → 聊天录音文件（WAV），没有返 404
  *   POST /api/sync/pair  → 拿配对码换令牌（规则见 SyncPairing）
  *   POST /api/sync/unpair → 对方解除了链接，这边也删掉
+ *   POST /api/sync/notes-changed (body={ page_ids: [...] }) → 电脑上笔记改了（空数组 = 不知道哪几页），
+ *        转给 JS 事件 NotesChangedFromDesktop（desktop sync_engine.rs push_notes_changed）
  *
  * hello、ping 和 pair 公开，其余都要带配对令牌，没带的返 401。
  * 其他失败一律返 200 + { success: false, error }（desktop ApiEnvelope 约定）。
@@ -36,6 +38,7 @@ class SyncHttpServer(
   private val pairing: SyncPairing,
   private val onLinksChanged: (deviceId: String) -> Unit,
   private val onImport: ((deviceId: String, remoteIp: String?, result: SolevupDb.ImportResult) -> Unit)? = null,
+  private val onNotesChanged: ((pageIds: List<String>) -> Unit)? = null,
 ) : NanoHTTPD(port) {
 
   override fun serve(session: IHTTPSession): Response {
@@ -55,6 +58,7 @@ class SyncHttpServer(
         session.method == Method.POST && uri == "/api/sync/chat" -> handleChatImport(session)
         session.method == Method.GET && uri.startsWith(CHAT_IMAGE_PREFIX) -> handleChatImage(uri.removePrefix(CHAT_IMAGE_PREFIX))
         session.method == Method.GET && uri == "/api/sync/chat-audio" -> handleChatAudio(session)
+        session.method == Method.POST && uri == "/api/sync/notes-changed" -> handleNotesChanged(session)
         else -> envelopeError("not found: $uri")
       }
     } catch (e: Throwable) {
@@ -186,6 +190,23 @@ class SyncHttpServer(
     return envelope(SyncJson.importResultToJson(r))
   }
 
+  /** 电脑上笔记改了：只转一声给 JS（谁来重拉由 src/lib/notes 决定），不碰数据库 */
+  private fun handleNotesChanged(session: IHTTPSession): Response {
+    val body = JSONObject(readBody(session, MAX_NOTES_CHANGED_BODY_LEN))
+    val arr = body.optJSONArray("page_ids")
+    val ids = ArrayList<String>()
+    if (arr != null) {
+      for (i in 0 until minOf(arr.length(), MAX_NOTES_CHANGED_IDS)) {
+        val id = if (arr.isNull(i)) null else arr.opt(i) as? String
+        if (!id.isNullOrEmpty() && id.length <= MAX_NOTES_PAGE_ID_LEN && id !in ids) ids.add(id)
+      }
+      // 超过上限就当「不知道哪几页」，让 JS 整份对一遍
+      if (arr.length() > MAX_NOTES_CHANGED_IDS) ids.clear()
+    }
+    onNotesChanged?.invoke(ids)
+    return envelope(JSONObject().put("received", ids.size))
+  }
+
   // ⚠ NanoHTTPD parseBody().get("postData") 内部走 ISO-8859-1 解码
   // (NanoHTTPD 2.3.1 HTTPSession.java 硬编码 String(buf, "ISO-8859-1"))，
   // UTF-8 中文每个字 3 字节会被错拆成 3 个西欧字符，落到 mobile DB 就是乱码。
@@ -238,5 +259,9 @@ class SyncHttpServer(
     const val MAX_BODY_LEN = 64 * 1024 * 1024
     // 配对接口不用令牌就能调，没必要给它留同步数据那么大的额度
     const val MAX_PAIR_BODY_LEN = 4 * 1024
+    // 笔记变动通知只带页 id（电脑端一批最多 200 个，见 sync_engine.rs NOTES_MAX_IDS）
+    const val MAX_NOTES_CHANGED_BODY_LEN = 64 * 1024
+    const val MAX_NOTES_CHANGED_IDS = 200
+    const val MAX_NOTES_PAGE_ID_LEN = 200
   }
 }

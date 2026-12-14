@@ -1,10 +1,15 @@
 // ══════════════════════════════════════════════
 // 笔记的 HTTP 端点（挂在本地 API 39733 上，数据层见 notes.rs / notes_index.rs）
 //   GET    /api/notes/pages                 页面树（不带正文）
-//   POST   /api/notes/pages                 新建页面（kind: page / anchor / thought）
-//   GET    /api/notes/pages/{id}            单页（含正文）
-//   PATCH  /api/notes/pages/{id}            改标题 / 图标 / 封面 / 正文 / 收藏 / 全宽 / 关联的语境；返回 { vault }：
-//                                           这一页是本地笔记的文件页、且这次带了正文时，是写回 md 文件的结果，否则是 null
+//   POST   /api/notes/pages                 新建页面（kind: page / anchor / thought）；可选 id = 调用方起的 uuid（手机用，
+//                                           写法不对就不用它，已经被占用就报错不建）
+//   GET    /api/notes/pages/{id}            单页（含正文）；另带 block_times { 块 id: 最后改内容的时刻 }（索引和正文对不上时不带）
+//   PATCH  /api/notes/pages/{id}            改标题 / 图标 / 封面 / 正文 / 收藏 / 全宽 / 关联的语境；返回 { vault, updated_at }：
+//                                           这一页是本地笔记的文件页、且这次带了正文时，是写回 md 文件的结果，否则是 null；
+//                                           updated_at = 写完以后这一页的版本（下一次的 base_updated_at 用它）。
+//                                           可选 base_updated_at（版本守卫，手机推改动用）：和这一页现在的 updated_at 不一样就不写，
+//                                           回 HTTP 409 + { success: false, data: { conflict: true, updated_at, page }, error }
+//                                           （page 同 GET 单页，带 block_times）。电脑端自己的整页写入也带它（components/notes/page-sync.ts）
 //   DELETE /api/notes/pages/{id}            移进回收站
 //   POST   /api/notes/pages/{id}/move       换父页面 / 换位置
 //   POST   /api/notes/pages/{id}/restore    从回收站恢复
@@ -12,7 +17,8 @@
 //   GET    /api/notes/trash                 回收站
 //   DELETE /api/notes/trash                 清空回收站
 //   GET    /api/notes/search?q=             全文搜索
-//   POST   /api/notes/assets?page_id=&name= 上传附件（请求体 = 文件原始字节）
+//   POST   /api/notes/assets?page_id=&name=&client_name=  上传附件（请求体 = 文件原始字节）；client_name = 调用方起好的
+//                                           文件名（uuid.扩展名，手机用），合格且没被占用就用它，否则照旧起一个，以返回的 name 为准
 //   POST   /api/notes/assets/from-url       从网上取一张图存成附件（{ url, page_id }，网页取主图）
 //   GET    /api/notes/assets/{name}         读附件
 //   ── 锚点 ──
@@ -23,6 +29,7 @@
 //   GET    /api/notes/anchors/{id}/origins    这个锚点是由哪几句锚点句产生的（句子上标了「产生了这个词」）
 //   POST   /api/notes/anchors/{id}/mentions/mute  屏蔽一处提到 { page_id, block_id? }（不给 block_id = 这一整页）
 //   DELETE /api/notes/anchors/{id}/mentions/mute  这个锚点屏蔽过的全部恢复
+//   GET    /api/notes/mention-mutes         全部锚点屏蔽过的提到 [{ anchor_id, page_id, block_id, created_at }]（手机对齐用）
 //   GET    /api/notes/anchors/{id}/mentions   全部页面里按字找到的、提到这个锚点的地方（名字 + 别的说法）
 //   GET    /api/notes/sentences?category=&q=&limit=  跨锚点找锚点句（按类别、按字），最近改过的在前
 //   GET    /api/notes/sentences/{page_id}/{block_id}/versions  一条锚点句的各版
@@ -61,7 +68,8 @@ use crate::api::{ApiResponse, ApiState};
 use crate::db::Database;
 use crate::notes::{
     is_valid_asset_name, note_assets_dir, CreateNotePageRequest, CreateThoughtRequest, EnsureContextRequest, ImportLegacyReport, ImportLegacyRequest,
-    MoveNotePageRequest, NoteAsset, NotePage, NotePageMeta, NoteSearchHit, RecordPracticeRequest, UpdateNotePageRequest, NOTE_ASSET_MAX_BYTES,
+    MoveNotePageRequest, NoteAsset, NotePage, NotePageMeta, NoteSearchHit, NotesUpdateError, RecordPracticeRequest, UpdateNotePageRequest,
+    NOTE_ASSET_MAX_BYTES,
 };
 use crate::notes_index::{
     AnchorContextLink, AnchorSentence, AnchorStat, Backlink, ContextPage, SentenceHit, SentenceVersion, ThoughtCard, ThoughtDay,
@@ -109,6 +117,7 @@ where
         .route("/api/notes/anchors/{id}/backlinks", get(anchor_backlinks))
         .route("/api/notes/anchors/{id}/mentions", get(anchor_mentions))
         .route("/api/notes/anchors/{id}/mentions/mute", post(mention_mute).delete(mention_unmute))
+        .route("/api/notes/mention-mutes", get(mention_mutes))
         .route("/api/notes/anchors/{id}/origins", get(anchor_origins))
         .route("/api/notes/anchor-timeline", get(anchor_timeline))
         .route("/api/notes/sentences", get(find_sentences))
@@ -138,28 +147,67 @@ async fn create_page(State(db): State<Db>, Json(body): Json<CreateNotePageReques
     reply(db.notes_create_page(body).await)
 }
 
-async fn get_page(State(db): State<Db>, Path(id): Path<String>) -> Json<ApiResponse<NotePage>> {
-    reply(db.notes_get_page(&id).await.and_then(|p| p.ok_or_else(|| "页面不存在".to_string())))
+/// 单页 + 每一块最后改内容的时刻（手机合并时按块比先后；索引和正文对不上时不带）
+#[derive(serde::Serialize)]
+struct PageWithTimes {
+    #[serde(flatten)]
+    page: NotePage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    block_times: Option<std::collections::HashMap<String, String>>,
+}
+
+async fn page_with_times(db: &Database, id: &str) -> Result<Option<PageWithTimes>, String> {
+    let Some(page) = db.notes_get_page(id).await? else { return Ok(None) };
+    // 读块时刻是另一次加锁：中间要是又存了一次（版本对不上），这一版就不带，对方按整页的时刻比
+    let block_times = match db.notes_block_times(id).await {
+        Ok(Some((at, times))) if at == page.meta.updated_at => Some(times),
+        _ => None,
+    };
+    Ok(Some(PageWithTimes { page, block_times }))
+}
+
+async fn get_page(State(db): State<Db>, Path(id): Path<String>) -> Json<ApiResponse<PageWithTimes>> {
+    reply(page_with_times(&db, &id).await.and_then(|p| p.ok_or_else(|| "页面不存在".to_string())))
 }
 
 /// PATCH 页面的返回。vault = 这次保存写回 md 文件的结果；不是本地笔记的文件页、或者这次没带正文，就是 null
 #[derive(serde::Serialize)]
 struct UpdatePageReply {
     vault: Option<VaultWriteOutcome>,
+    /// 写完以后这一页的 updated_at（和写在同一把锁里读的）
+    updated_at: String,
+}
+
+/// 版本守卫没过：409，data 里带着库里现在的 updated_at 和整页（含正文），调用方拿它重新合并再存
+#[derive(serde::Serialize)]
+struct UpdateConflict {
+    conflict: bool,
+    updated_at: String,
+    page: Option<PageWithTimes>,
 }
 
 async fn update_page(
     State(db): State<Db>,
     Path(id): Path<String>,
     Json(body): Json<UpdateNotePageRequest>,
-) -> Json<ApiResponse<UpdatePageReply>> {
+) -> Response {
     let has_content = body.content.is_some();
-    if let Err(e) = db.notes_update_page(&id, body).await {
-        return Json(ApiResponse::error(&e));
-    }
+    let updated_at = match db.notes_update_page_guarded(&id, body).await {
+        Ok(at) => at,
+        Err(NotesUpdateError::Conflict(updated_at)) => {
+            let page = page_with_times(&db, &id).await.ok().flatten();
+            let reply = ApiResponse {
+                success: false,
+                data: Some(UpdateConflict { conflict: true, updated_at, page }),
+                error: Some("页面在这之后又改过了：按返回的这一版重新合并再存".to_string()),
+            };
+            return (StatusCode::CONFLICT, Json(reply)).into_response();
+        }
+        Err(NotesUpdateError::Other(e)) => return Json(ApiResponse::<UpdatePageReply>::error(&e)).into_response(),
+    };
     // 库里存好了才写文件；写文件出错不算保存失败，错误带在 vault.reason 里
     let vault = if has_content { db.notes_vault_write_back(&id).await } else { None };
-    Json(ApiResponse::ok(UpdatePageReply { vault }))
+    Json(ApiResponse::ok(UpdatePageReply { vault, updated_at })).into_response()
 }
 
 async fn trash_page(State(db): State<Db>, Path(id): Path<String>) -> Json<ApiResponse<()>> {
@@ -205,6 +253,8 @@ struct UploadQuery {
     page_id: Option<String>,
     #[serde(default)]
     name: String,
+    /// 调用方起好的文件名（见文件头）
+    client_name: Option<String>,
 }
 
 async fn upload_asset(
@@ -218,7 +268,7 @@ async fn upload_asset(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
-    reply(db.notes_save_asset(query.page_id, &query.name, &mime, &body).await)
+    reply(db.notes_save_asset_as(query.page_id, &query.name, &mime, &body, query.client_name.as_deref()).await)
 }
 
 /// 从网上取一张图存成附件：图片地址直接下，网页取主图（notes_web_image.rs）
@@ -296,6 +346,10 @@ async fn mention_mute(State(db): State<Db>, Path(id): Path<String>, Json(body): 
 
 async fn mention_unmute(State(db): State<Db>, Path(id): Path<String>) -> Json<ApiResponse<()>> {
     reply(db.notes_clear_mention_mutes(&id).await)
+}
+
+async fn mention_mutes(State(db): State<Db>) -> Json<ApiResponse<Vec<crate::notes_index::MentionMute>>> {
+    reply(db.notes_mention_mutes().await)
 }
 
 #[derive(Deserialize)]

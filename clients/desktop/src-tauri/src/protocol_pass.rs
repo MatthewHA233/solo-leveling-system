@@ -152,7 +152,15 @@ fn entry_covers(kind: &str, rule: &str, target: &str) -> bool {
 
 fn save_rules(conn: &Connection, session_id: &str, rules: &SessionRules) -> Result<(), String> {
     let json = serde_json::to_string(rules).map_err(|e| e.to_string())?;
-    conn.execute("UPDATE protocol_sessions SET rules = ?2 WHERE id = ?1", params![session_id, json]).map_err(|e| e.to_string())?;
+    conn.execute(
+        &format!(
+            "UPDATE protocol_sessions SET rules = ?2, updated_at = {} WHERE id = ?1",
+            crate::protocol_sync::bumped("updated_at", "?3"),
+        ),
+        params![session_id, json, crate::protocol::fmt_time(crate::protocol::now())],
+    )
+    .map_err(|e| e.to_string())?;
+    crate::protocol::session_changed();
     REV.fetch_add(1, Ordering::Relaxed);
     Ok(())
 }

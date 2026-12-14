@@ -7,7 +7,7 @@
 
 import { createNotePage, fetchNotePage, fetchNotePages, updateNotePage, type NotePageMeta } from '../../lib/notes-api'
 import { citeMentions, type CiteMark } from './anchor-cite'
-import { blocksToText } from './note-model'
+import { baseOf, saveEdited } from './page-sync'
 import { announceIndexChanged, announcePageReplaced, announcePagesChanged, flushOpenPage } from './notes-store'
 
 export interface SourceSpot {
@@ -147,11 +147,8 @@ async function ensureAnchor(
   if (added.length > 0 || aliases.added.length > 0) {
     // 新建锚点时自带的空句不留（和 anchor-sentence-store 的 writeAnchorSentence 一样）
     const content = added.length > 0 ? [...blocks.filter((b) => !isEmptySentence(b)), ...added] : blocks
-    await updateNotePage(id, {
-      ...(added.length > 0 ? { content, contentText: blocksToText(content) } : {}),
-      ...(aliases.added.length > 0 ? { aliases: aliases.all } : {}),
-    })
-    announcePageReplaced(id)
+    // 带着读到的那一版存（期间别处改过就合并，page-sync.ts）；开着这一页的编辑器跟着重读
+    await saveEdited(id, baseOf(page), added.length > 0 ? content : null, aliases.added.length > 0 ? { aliases: aliases.all } : {})
   }
 
   const draft: Draft = {

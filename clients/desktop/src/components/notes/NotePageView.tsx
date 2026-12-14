@@ -1,6 +1,8 @@
 // ══════════════════════════════════════════════
 // 笔记 · 单页：顶条（路径 / 保存灯 / 收藏 / 更多）+ 封面 + 图标 + 标题 + 块编辑器
 //   保存节奏：标题和正文改动攒 600ms 一起写；切页 / 卸载时立刻把没写的写掉（keepalive，页面走了请求也发完）
+//   存正文带版本守卫，撞上别处的改动三方合并再存（page-sync.ts）；别处改了这一页（手机推上来的、别的编辑器、
+//   树状图这类地方整页存的）就重读，手里没存的按块合到新正文上再存，光标和滚动留在原处（applyLatest）
 //   回收站里的页面只读展示，顶上给「恢复 / 彻底删除」
 //   按页面种类多出来的东西：锚点页 = 标题上方标「锚点」、正文下面列谁引用了它；
 //   单独写的想法卡片 = 标题下一行「关联语境」；语境页 = 标出来源，点转录前面的时间跳播
@@ -8,7 +10,7 @@
 
 import { Component, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { mapViewId } from './anchor-domains'
-import { ChevronRight, FileText, Hash, ImagePlus, Link2, Maximize2, MoreHorizontal, Network, PanelRightClose, PanelRightOpen, PenLine, Plus, RotateCcw, Smile, Star, Trash2, Unlink, Upload, X } from 'lucide-react'
+import { ChevronRight, CornerLeftUp, FileText, Hash, ImagePlus, Link2, Maximize2, MoreHorizontal, Network, PanelRightClose, PanelRightOpen, PenLine, Plus, RotateCcw, Smile, Star, Trash2, Unlink, Upload, X } from 'lucide-react'
 import PageIcon from './PageIcon'
 import { fetchContextFeed } from '../../lib/local-api'
 import {
@@ -24,10 +26,18 @@ import AnchorStarMap from './AnchorStarMap'
 import EmojiPicker from './EmojiPicker'
 import Floating from './Floating'
 import NoteEditor from './editor/NoteEditor'
-import type { NoteEditorInstance } from './editor/note-schema'
+import type { NoteEditorInstance, NotePartialBlock } from './editor/note-schema'
+import { normalizeNoteBlocks } from './editor/normalize-blocks'
+import { TextSelection, type Transaction } from '@tiptap/pm/state'
+import type { EditorView } from '@tiptap/pm/view'
+import { sameContent } from './notes-merge'
+import { localStamp, mergeIntoLatest, reportConflict, saveGuarded, type PageBase } from './page-sync'
 import MoveToPicker from './MoveToPicker'
-import { ancestorsOf, blocksToText, formatNoteTime, pageTitle } from './note-model'
-import { announceIndexChanged, NOTES_PAGE_REPLACED_EVENT, NOTES_TRANSCRIPT_SEEK_EVENT, openNotePage, publishAnchorSentences, registerPageFlusher, useNotePagesMap } from './notes-store'
+import { ancestorsOf, formatNoteTime, pageTitle } from './note-model'
+import {
+  announceIndexChanged, announcePageSaved, NOTES_PAGE_REPLACED_EVENT, NOTES_PAGE_SAVED_EVENT, NOTES_REMOTE_CHANGED_EVENT, NOTES_TRANSCRIPT_SEEK_EVENT,
+  openNotePage, publishAnchorSentences, registerPageFlusher, useNotePagesMap,
+} from './notes-store'
 import { COVER_PRESETS, coverBackground } from './note-visuals'
 import { AnchorMark } from './editor/anchor-mark'
 import NoteSideColumn from './NoteSideColumn'
@@ -35,8 +45,9 @@ import { refreshArticleSummary } from './article-summary'
 import { insertAnchorIntentAndPick } from './editor/anchor-intent'
 import { CONTEXTS_VIEW, DOCS_VIEW, THOUGHTS_VIEW } from './NoteSidebar'
 import { AI_DOC_SOURCE_KIND } from './DocLibraryView'
-import PopMenu from './PopMenu'
+import PopMenu, { type PopMenuEntry } from './PopMenu'
 import type { NoteTree } from './use-note-tree'
+import { keyHint, TOUCH_NOTES } from './touch-notes'
 
 const SAVE_DELAY_MS = 600
 /** 跳到某一块后，那一块亮多久 */
@@ -94,14 +105,33 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
   const [savedTick, setSavedTick] = useState(0)
 
   const editorRef = useRef<NoteEditorInstance | null>(null)
+  // 编辑器活着（装好了、还没拆）：别处的改动只往活着的编辑器里放
+  const editorLiveRef = useRef(false)
   const pendingRef = useRef<{ -readonly [K in keyof NotePagePatch]: NotePagePatch[K] }>({})
   const contentDirtyRef = useRef(false)
   const timerRef = useRef<number | null>(null)
   const treeRef = useRef(tree)
   useLayoutEffect(() => { treeRef.current = tree })
+  // 编辑器里的正文是照哪一版改的（库里的版本 + 那时的正文、标题）：存的时候带上它当版本守卫，
+  // 撞上别处的改动（手机推上来的、别处存的）按它三方合并（page-sync.ts）
+  const baseRef = useRef<PageBase>({ content: [], updatedAt: null, title: '' })
+  // 最近一次从库里读到的这一页（封面、全宽这类字段：库里变了才跟着换，免得盖掉这边刚点的）
+  const serverPageRef = useRef<NotePage | null>(null)
+  // 这边最后一次改正文 / 标题的时刻（合并时这边整页用一个时刻）
+  const editAtRef = useRef('')
+  // 存和「重读别处的改动」排成一队，一次一个：免得两次存拿着同一个版本互相撞
+  const chainRef = useRef<Promise<void>>(Promise.resolve())
+  const rebaseQueuedRef = useRef(false)
+  // 正在把别处的改动放进编辑器：这时编辑器报的改动不算这边改的
+  const applyingRef = useRef(false)
+  const aliveRef = useRef(true)
+  useEffect(() => {
+    aliveRef.current = true
+    return () => { aliveRef.current = false }
+  }, [])
+  const [instanceId] = useState(() => Math.random().toString(36).slice(2))
 
-  // 正文被外面整页换过了（树状图上写了一句、「提到」里引了一处）：reloadTick 加一，重读；
-  // 读回来以后 editorEpoch 跟上，编辑器照新正文重装一遍
+  // 第一次读正文；编辑器还没装好时收到别处的改动，也走这里重读（reloadTick 加一，读回来以后 editorEpoch 跟上，编辑器照新正文重装）
   const [reloadTick, setReloadTick] = useState(0)
   const [editorEpoch, setEditorEpoch] = useState(0)
   useEffect(() => {
@@ -109,6 +139,8 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
     fetchNotePage(pageId)
       .then((p) => {
         if (!alive) return
+        baseRef.current = { content: p.content, updatedAt: p.updatedAt, title: p.title }
+        serverPageRef.current = p
         setPage(p)
         setEditorEpoch(reloadTick)
         setTitle(p.title)
@@ -121,19 +153,67 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
     return () => { alive = false }
   }, [pageId, reloadTick])
 
-  // 把攒着的改动写出去。leaving = 这一页要走了：'unmount' 切页（JS 还活着，普通请求照样发完，只是不再更新界面），
-  // 'unload' 关窗（要 keepalive 才能发出去）
-  const flush = useCallback((leaving: 'unmount' | 'unload' | null = null): Promise<void> => {
+  const enqueue = useCallback((step: () => Promise<void>): Promise<void> => {
+    const next = chainRef.current.then(step)
+    chainRef.current = next.catch(() => undefined)
+    return next
+  }, [])
+
+  const schedule = useCallback(() => {
+    setSaveState('dirty')
+    if (timerRef.current != null) window.clearTimeout(timerRef.current)
+    // 到点走 flush（下面定义）：经 ref 调，免得和 flush 互相引用
+    timerRef.current = window.setTimeout(() => { void flushRef.current() }, SAVE_DELAY_MS)
+  }, [])
+
+  // 把别处来的正文放进编辑器（不进撤销记录、不算这边的改动），光标和滚动尽量留在原处
+  const putIntoEditor = useCallback((next: readonly unknown[]) => {
+    const ed = editorRef.current
+    if (!ed || !editorLiveRef.current) return
+    applyingRef.current = true
+    try {
+      replaceEditorContent(ed, next)
+    } catch (e) {
+      console.error('[Notes] 把别处的改动放进编辑器失败', e)
+    } finally {
+      applyingRef.current = false
+    }
+  }, [])
+
+  // 存的过程中库里那一版被合并过（撞上了别处的改动）：合好的放进编辑器；存的时候又打的字合到它上面，再存一次
+  const adoptMerged = useCallback((merged: readonly unknown[], sent: readonly unknown[], mergedAt: string | null) => {
+    const ed = editorRef.current
+    if (!ed || !editorLiveRef.current) return
+    const now = ed.document
+    let next = merged
+    if (!sameContent(now, sent)) {
+      const m = mergeIntoLatest({
+        base: { content: sent, updatedAt: null },
+        mine: now,
+        theirs: { content: merged, updatedAt: mergedAt ?? '', title: '' },
+        localAt: localStamp(),
+      })
+      next = m.content
+    }
+    if (!sameContent(now, next)) putIntoEditor(next)
+    if (!sameContent(next, merged)) {
+      contentDirtyRef.current = true
+      schedule()
+    }
+  }, [putIntoEditor, schedule])
+
+  // 取走攒着的改动：标题这类字段 + 正文（正文从编辑器里读）
+  const takeChanges = useCallback((): SaveSnapshot | null => {
     if (timerRef.current != null) {
       window.clearTimeout(timerRef.current)
       timerRef.current = null
     }
     const patch: NotePagePatch = { ...pendingRef.current }
-    let withContent = patch
+    let content: readonly unknown[] | null = null
     if (contentDirtyRef.current && editorRef.current) {
       try {
         const blocks = editorRef.current.document
-        withContent = { ...patch, content: blocks, contentText: blocksToText(blocks) }
+        content = blocks
         // 编辑器万一被重建（开发时热更新会这样），要从最新内容起步——
         // 退回进页时拿到的旧内容，下一次保存就会把正文冲掉
         setPage((p) => (p ? { ...p, content: blocks } : p))
@@ -143,31 +223,162 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
     }
     pendingRef.current = {}
     contentDirtyRef.current = false
-    if (Object.keys(withContent).length === 0) return Promise.resolve()
-    if (!leaving) setSaveState('saving')
-    return updateNotePage(pageId, withContent, { keepalive: leaving === 'unload' })
-      .then(() => {
-        // 正文存进去了：后端已经把引用、批注、锚点句各版重新对过，让用到它们的地方重拉
-        if (withContent.content) announceIndexChanged()
-        if (leaving) return
-        setSaveState((s) => (s === 'saving' ? 'saved' : s))
-        treeRef.current.patchLocal(pageId, { updatedAt: localNow() })
-        if (withContent.content) setSavedTick((t) => t + 1)
-      })
-      .catch((e: unknown) => {
-        console.error('[Notes] 保存失败', e)
-        if (leaving) return
-        // 没写进去的放回去，下次改动或手动重试时一起再写
-        pendingRef.current = { ...withContent, ...pendingRef.current }
-        setSaveState('error')
-      })
-  }, [pageId])
+    if (!content && Object.keys(patch).length === 0) return null
+    return { patch, content, editAt: editAtRef.current || localStamp() }
+  }, [])
 
-  const schedule = useCallback(() => {
-    setSaveState('dirty')
-    if (timerRef.current != null) window.clearTimeout(timerRef.current)
-    timerRef.current = window.setTimeout(() => { void flush() }, SAVE_DELAY_MS)
-  }, [flush])
+  // 带版本守卫存一次。leaving = 这一页要走了：'unmount' 切页（JS 还活着，请求照样发完，只是不再更新界面），
+  // 'unload' 关窗（要 keepalive 才能发出去）
+  const save = useCallback(async (snap: SaveSnapshot, leaving: 'unmount' | 'unload' | null): Promise<void> => {
+    const ui = !leaving && aliveRef.current
+    if (ui) setSaveState('saving')
+    const base = baseRef.current
+    try {
+      const saved = await saveGuarded(pageId, base, snap.content, snap.patch, {
+        localAt: snap.editAt, normalize: normalizeNoteBlocks, keepalive: leaving === 'unload',
+      })
+      const titleNow = snap.patch.title !== undefined && saved.titleLost === undefined ? snap.patch.title : (saved.latest?.title ?? base.title)
+      let rebase = false
+      if (snap.content) {
+        baseRef.current = { content: saved.content, updatedAt: saved.updatedAt, title: titleNow }
+      } else if (saved.latest) {
+        // 只存了标题、半路撞上别处改了正文：正文还照旧的基线，下面重读一遍把别处的正文合进编辑器
+        baseRef.current = { ...base, title: titleNow }
+        rebase = true
+      } else {
+        baseRef.current = { ...base, updatedAt: saved.updatedAt, title: titleNow }
+      }
+      // 正文存进去了：后端已经把引用、批注、锚点句各版重新对过，让用到它们的地方重拉；同一页开在别处的编辑器去重读
+      if (snap.content) {
+        announceIndexChanged()
+        announcePageSaved(pageId, instanceId)
+      }
+      if (!ui) return
+      if (saved.titleLost !== undefined && pendingRef.current.title === undefined) {
+        setTitle(saved.titleLost)
+        treeRef.current.patchLocal(pageId, { title: saved.titleLost })
+      }
+      if (saved.merged && snap.content) adoptMerged(saved.content, snap.content, saved.updatedAt)
+      setSaveState((s) => (s === 'saving' ? 'saved' : s))
+      treeRef.current.patchLocal(pageId, { updatedAt: localStamp() })
+      if (snap.content) setSavedTick((t) => t + 1)
+      if (rebase) queueRebaseRef.current()
+    } catch (e) {
+      console.error('[Notes] 保存失败', e)
+      const ex = e as Error & { mergedContent?: readonly unknown[]; latest?: NotePage | null }
+      // 没写进去的放回去，下次改动或手动重试时一起再写
+      pendingRef.current = { ...snap.patch, ...pendingRef.current }
+      if (snap.content) contentDirtyRef.current = true
+      if (ex.latest && ex.mergedContent && snap.content) {
+        // 一直撞上：合好的留在屏幕上，基线换成那时库里的那一版，下次接着存
+        baseRef.current = { content: ex.latest.content, updatedAt: ex.latest.updatedAt, title: ex.latest.title }
+        if (ui) adoptMerged(ex.mergedContent, snap.content, ex.latest.updatedAt)
+        contentDirtyRef.current = true
+      }
+      if (ui) setSaveState('error')
+    }
+  }, [pageId, instanceId, adoptMerged])
+
+  // 把攒着的改动写出去（排在队里，前一次存完再存）
+  const flush = useCallback((leaving: 'unmount' | 'unload' | null = null): Promise<void> => {
+    if (leaving) {
+      // 要走了：编辑器马上就拆，正文现在就读出来
+      const snap = takeChanges()
+      if (!snap) return chainRef.current
+      // 关窗等不了前面的那次存完，直接发（撞上了也照样合并）
+      if (leaving === 'unload') return save(snap, leaving)
+      return enqueue(() => save(snap, leaving))
+    }
+    return enqueue(async () => {
+      const snap = takeChanges()
+      if (snap) await save(snap, null)
+    })
+  }, [takeChanges, save, enqueue])
+  const flushRef = useRef(flush)
+  useLayoutEffect(() => { flushRef.current = flush })
+
+  // 别处改了这一页（手机推上来的、别的编辑器存的、树状图这类地方整页存的）：读最新的一版，
+  // 编辑器里没存的改动按块合上去（基线 = 编辑器照着改的那一版），放进编辑器，还有没存的就接着存
+  const applyLatest = useCallback((latest: NotePage) => {
+    const base = baseRef.current
+    const prev = serverPageRef.current
+    serverPageRef.current = latest
+    // 封面、全宽这类字段：库里变了才跟着换
+    if (!prev || latest.cover !== prev.cover) setCover(latest.cover)
+    if (!prev || latest.fullWidth !== prev.fullWidth) setFullWidth(latest.fullWidth)
+    if (!prev || latest.authoredAt !== prev.authoredAt) setAuthored(latest.authoredAt != null)
+    if (!prev || latest.contextPageId !== prev.contextPageId) setContextId(latest.contextPageId)
+    const sameVersion = base.updatedAt != null && latest.updatedAt === base.updatedAt
+    if (sameVersion) {
+      setPage((p) => (p ? { ...latest, content: p.content } : p))
+      return
+    }
+    const ed = editorRef.current
+    if (!ed || !editorLiveRef.current) {
+      // 编辑器还没装好（正文还在读）：照最新的重读
+      if (!contentDirtyRef.current) setReloadTick((t) => t + 1)
+      return
+    }
+    const theirs = normalizeNoteBlocks(latest.content)
+    const mine = ed.document
+    const pendingTitle = pendingRef.current.title
+    let next: readonly unknown[] = theirs
+    let stillDirty = false
+    if (contentDirtyRef.current || pendingTitle !== undefined) {
+      const m = mergeIntoLatest({
+        base, mine, theirs: { ...latest, content: theirs },
+        localAt: editAtRef.current || localStamp(), title: pendingTitle, normalize: normalizeNoteBlocks, pageId,
+      })
+      reportConflict(m.record)
+      next = m.content
+      stillDirty = !sameContent(next, theirs)
+      if (pendingTitle !== undefined && m.title === undefined) {
+        // 标题输给了库里的（库里改得更晚）：这边的那一个写进了页尾「另一边的版本」
+        delete pendingRef.current.title
+        stillDirty = true
+      }
+    }
+    baseRef.current = { content: theirs, updatedAt: latest.updatedAt, title: latest.title }
+    if (!sameContent(mine, next)) putIntoEditor(next)
+    setPage((p) => (p ? { ...latest, content: next } : p))
+    if (pendingRef.current.title === undefined && (latest.title !== base.title || pendingTitle !== undefined)) {
+      setTitle(latest.title)
+      treeRef.current.patchLocal(pageId, { title: latest.title })
+    }
+    contentDirtyRef.current = stillDirty
+    setSavedTick((t) => t + 1)
+    if (stillDirty || Object.keys(pendingRef.current).length > 0) {
+      schedule()
+    } else {
+      if (timerRef.current != null) {
+        window.clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+      setSaveState((s) => (s === 'error' ? s : 'saved'))
+    }
+  }, [pageId, putIntoEditor, schedule])
+
+  const queueRebase = useCallback(() => {
+    if (rebaseQueuedRef.current) return
+    rebaseQueuedRef.current = true
+    void enqueue(async () => {
+      rebaseQueuedRef.current = false
+      if (!aliveRef.current) return
+      let latest: NotePage
+      try {
+        latest = await fetchNotePage(pageId)
+      } catch (e) {
+        console.error('[Notes] 重读这一页失败', e)
+        return
+      }
+      // 正在用输入法拼字：等拼完再动编辑器（最多等 5 秒）
+      await untilNotComposing(editorRef.current)
+      if (!aliveRef.current) return
+      applyLatest(latest)
+    })
+  }, [pageId, enqueue, applyLatest])
+  const queueRebaseRef = useRef(queueRebase)
+  useLayoutEffect(() => { queueRebaseRef.current = queueRebase })
 
   // 卸载（切页）时立刻存：放在 layout 清理里，赶在编辑器视图被拆掉之前读到正文
   useLayoutEffect(() => () => { void flush('unmount') }, [flush])
@@ -182,32 +393,40 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
   // 别处要不开编辑器改这一页之前，会先叫这里把攒着的改动存掉
   useEffect(() => registerPageFlusher(pageId, () => flush()), [pageId, flush])
 
-  // 这一页的正文被外面换过了：手里的旧正文作废（不能再存出去），重读
+  // 这一页被别处改过：重读，手里没存的合上去（见 applyLatest）
   useEffect(() => {
     const onReplaced = (e: Event) => {
-      if ((e as CustomEvent<string>).detail !== pageId) return
-      if (timerRef.current != null) {
-        window.clearTimeout(timerRef.current)
-        timerRef.current = null
-      }
-      contentDirtyRef.current = false
-      const { content: _content, contentText: _text, ...rest } = pendingRef.current
-      pendingRef.current = rest
-      setSaveState('saved')
-      setReloadTick((t) => t + 1)
+      if ((e as CustomEvent<string>).detail === pageId) queueRebase()
+    }
+    const onRemote = (e: Event) => {
+      const ids = (e as CustomEvent<{ pageIds?: readonly string[] }>).detail?.pageIds ?? []
+      if (ids.length === 0 || ids.includes(pageId)) queueRebase()
+    }
+    const onSaved = (e: Event) => {
+      const d = (e as CustomEvent<{ pageId?: string; from?: string }>).detail
+      if (d?.pageId === pageId && d.from !== instanceId) queueRebase()
     }
     window.addEventListener(NOTES_PAGE_REPLACED_EVENT, onReplaced)
-    return () => window.removeEventListener(NOTES_PAGE_REPLACED_EVENT, onReplaced)
-  }, [pageId])
+    window.addEventListener(NOTES_REMOTE_CHANGED_EVENT, onRemote)
+    window.addEventListener(NOTES_PAGE_SAVED_EVENT, onSaved)
+    return () => {
+      window.removeEventListener(NOTES_PAGE_REPLACED_EVENT, onReplaced)
+      window.removeEventListener(NOTES_REMOTE_CHANGED_EVENT, onRemote)
+      window.removeEventListener(NOTES_PAGE_SAVED_EVENT, onSaved)
+    }
+  }, [pageId, instanceId, queueRebase])
 
   const onEditorChange = useCallback(() => {
+    if (applyingRef.current) return
     contentDirtyRef.current = true
+    editAtRef.current = localStamp()
     schedule()
   }, [schedule])
 
   const onEditorReady = useCallback((ed: NoteEditorInstance | null) => {
     // 卸载时不清空：最后一次保存要读它（layout 清理比编辑器自己的清理早）
     if (ed) editorRef.current = ed
+    editorLiveRef.current = ed != null
     // 右侧栏要跟着编辑器活：编辑器没了它也该放手，所以这里另记一份会清空的
     setSideEditor(ed)
   }, [])
@@ -215,6 +434,7 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
   const changeTitle = (v: string) => {
     setTitle(v)
     pendingRef.current.title = v
+    editAtRef.current = localStamp()
     tree.patchLocal(pageId, { title: v })
     schedule()
   }
@@ -295,6 +515,9 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
     const onSeek = (e: Event) => {
       const sec = (e as CustomEvent<{ sec?: number }>).detail?.sec
       if (typeof sec !== 'number') return
+      // 手机上的笔记网页拦下这个事件，交给 App 的原生播放器（notes-mobile/host.ts）；电脑上没人拦
+      const handoff = new CustomEvent('solevup:transcript-play-video', { cancelable: true, detail: { sourceKind, sourceId, sec, pageId } })
+      if (!window.dispatchEvent(handoff)) return
       fetchContextFeed()
         .then((feed) => {
           const video = feed.find((f) => f.kind === 'bili_transcript' && f.bvid === sourceId)
@@ -389,7 +612,7 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
   }
   if (!page) {
     if (embedded) return <div className="nt-card-text">{placeholder ?? ''}</div>
-    return <div className="nt-page-empty">正在打开…</div>
+    return <div className="nt-page-empty" data-loading="1">正在打开…</div>
   }
 
   const live = tree.index.byId.get(pageId)
@@ -534,10 +757,103 @@ export default function NotePageView({ pageId, tree, onRestore, onPurge, onTrash
   )
 }
 
-function localNow(): string {
-  const d = new Date()
-  const p = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+/** 一次要存的改动：标题这类字段、正文（没改是 null）、这边改的时刻 */
+interface SaveSnapshot {
+  readonly patch: NotePagePatch
+  readonly content: readonly unknown[] | null
+  readonly editAt: string
+}
+
+/** 正在用输入法拼字时先别动编辑器，等拼完（最多等 5 秒） */
+async function untilNotComposing(ed: NoteEditorInstance | null): Promise<void> {
+  for (let i = 0; i < 50 && ed?.prosemirrorView?.composing; i += 1) {
+    await new Promise((r) => window.setTimeout(r, 100))
+  }
+}
+
+/**
+ * 把编辑器里的正文换成 next：头尾一样的块不动，只换中间变了的那一段（编辑器会沿用没变的那些块的画面）；
+ * 不进撤销记录；光标放回原来那一块的原来那个位置；滚动按屏幕最上面那一块对齐，不跳。
+ */
+function replaceEditorContent(ed: NoteEditorInstance, next: readonly unknown[]): void {
+  const cur = ed.document
+  const target = (next.length > 0 ? next : [{ type: 'paragraph' }]) as NotePartialBlock[]
+  const same = (a: unknown, b: unknown) => (a as { id?: unknown }).id === (b as { id?: unknown }).id && sameContent([a], [b])
+  let head = 0
+  while (head < cur.length && head < target.length && same(cur[head], target[head])) head += 1
+  let tail = 0
+  while (tail < cur.length - head && tail < target.length - head && same(cur[cur.length - 1 - tail], target[target.length - 1 - tail])) tail += 1
+  const removeIds = cur.slice(head, cur.length - tail).map((b) => b.id)
+  const insert = target.slice(head, target.length - tail)
+  if (removeIds.length === 0 && insert.length === 0) return
+  const view = ed.prosemirrorView
+  const caret = view ? caretOf(view) : null
+  const scroll = scrollAnchorOf(ed.domElement ?? null)
+  ed.transact((tr) => {
+    tr.setMeta('addToHistory', false)
+    if (removeIds.length > 0) ed.replaceBlocks(removeIds, insert)
+    else if (head > 0) ed.insertBlocks(insert, cur[head - 1].id, 'after')
+    else ed.insertBlocks(insert, cur[cur.length - tail].id, 'before')
+    if (caret) restoreCaret(tr, caret)
+  })
+  restoreScroll(scroll)
+  // 自定义块的画面晚一帧才出来，高度可能再变一次
+  window.requestAnimationFrame(() => restoreScroll(scroll))
+}
+
+interface Caret { readonly blockId: string; readonly offset: number }
+
+function caretOf(view: EditorView): Caret | null {
+  const sel = view.state.selection
+  if (!(sel instanceof TextSelection) || !view.hasFocus()) return null
+  const $head = sel.$head
+  for (let d = $head.depth; d > 0; d -= 1) {
+    const node = $head.node(d)
+    if (node.type.name === 'blockContainer' && typeof node.attrs.id === 'string') return { blockId: node.attrs.id, offset: $head.parentOffset }
+  }
+  return null
+}
+
+function restoreCaret(tr: Transaction, caret: Caret): void {
+  let at = -1
+  tr.doc.descendants((node, pos) => {
+    if (at >= 0) return false
+    if (node.type.name === 'blockContainer' && node.attrs.id === caret.blockId) {
+      at = pos
+      return false
+    }
+    return true
+  })
+  if (at < 0) return
+  const body = tr.doc.nodeAt(at)?.firstChild
+  if (!body || !body.isTextblock) return
+  const pos = at + 2 + Math.min(caret.offset, body.content.size)
+  tr.setSelection(TextSelection.create(tr.doc, pos))
+}
+
+interface ScrollAnchor { readonly root: HTMLElement; readonly scroller: HTMLElement; readonly blockId: string; readonly offset: number }
+
+function scrollAnchorOf(root: HTMLElement | null): ScrollAnchor | null {
+  if (!root) return null
+  let scroller: HTMLElement | null = root.parentElement
+  while (scroller && !(scroller.scrollHeight > scroller.clientHeight && /(auto|scroll)/.test(getComputedStyle(scroller).overflowY))) {
+    scroller = scroller.parentElement
+  }
+  if (!scroller) return null
+  const top = scroller.getBoundingClientRect().top
+  for (const el of root.querySelectorAll<HTMLElement>('[data-node-type="blockOuter"][data-id]')) {
+    const r = el.getBoundingClientRect()
+    if (r.bottom > top) return { root, scroller, blockId: el.dataset.id ?? '', offset: r.top - top }
+  }
+  return null
+}
+
+function restoreScroll(a: ScrollAnchor | null): void {
+  if (!a) return
+  const el = a.root.querySelector<HTMLElement>(`[data-node-type="blockOuter"][data-id="${CSS.escape(a.blockId)}"]`)
+  if (!el) return
+  const delta = el.getBoundingClientRect().top - a.scroller.getBoundingClientRect().top - a.offset
+  if (Math.abs(delta) > 1) a.scroller.scrollTop += delta
 }
 
 // ── 顶条 ──
@@ -566,6 +882,17 @@ function PageTopBar(props: {
   readonly onTrash: () => void
 }) {
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null)
+  // 手机上顶条放不下一排小键：路径只留当前这一页，上级、收藏、标成文章、锚点意图、右侧栏都收进「更多」
+  const touchItems: PopMenuEntry[] = !TOUCH_NOTES ? [] : [
+    ...[...props.crumbs].reverse().map((c, i): PopMenuEntry => ({
+      key: `up-${c.id}`, label: i === 0 ? `上一级：${c.title}` : `回到：${c.title}`, icon: CornerLeftUp, onSelect: () => openNotePage(c.id),
+    })),
+    ...(props.crumbs.length > 0 ? ['sep' as const] : []),
+    { key: 'fav', label: '收藏', icon: Star, checked: props.favorite, onSelect: props.onToggleFavorite },
+    ...(props.authorable ? [{ key: 'authored', label: '标成我写的文章', icon: PenLine, checked: props.authored, onSelect: props.onToggleAuthored }] : []),
+    { key: 'intent', label: '插入锚点意图', icon: AnchorMark, onSelect: props.onInsertIntent },
+    ...(props.sideAvailable ? [{ key: 'side', label: '右边那一栏：锚点句和批注', icon: PanelRightOpen, checked: props.sideOpen, onSelect: props.onToggleSide }] : []),
+  ]
   return (
     <div className="nt-topbar">
       <div className="nt-crumbs">
@@ -608,7 +935,7 @@ function PageTopBar(props: {
 
       {!props.trashed && (
         <>
-          {props.authorable && (
+          {!TOUCH_NOTES && props.authorable && (
             <Tooltip content={props.authored ? '这是我写的文章（在想法卡片里显示标题和梗概）。再点一下取消' : '标成我写的文章：它会出现在想法卡片里，显示标题和梗概'}>
               <button type="button" className="ti-key nt-icon-key" data-active={props.authored ? '1' : undefined}
                 onClick={props.onToggleAuthored} aria-label="标成我写的文章">
@@ -616,6 +943,7 @@ function PageTopBar(props: {
               </button>
             </Tooltip>
           )}
+          {!TOUCH_NOTES && (<>
           <Tooltip content={props.favorite ? '取消收藏' : '收藏（出现在侧栏「收藏」里）'}>
             <button type="button" className="ti-key nt-icon-key" data-active={props.favorite ? '1' : undefined}
               onClick={props.onToggleFavorite} aria-label="收藏">
@@ -638,6 +966,7 @@ function PageTopBar(props: {
               </button>
             </Tooltip>
           )}
+          </>)}
           <button type="button" className="ti-key nt-icon-key" aria-label="更多"
             onClick={(e) => { const el = e.currentTarget; setMenuAnchor((cur) => (cur ? null : el)) }}>
             <MoreHorizontal size={14} />
@@ -648,6 +977,7 @@ function PageTopBar(props: {
               placement="bottom-end"
               onClose={() => setMenuAnchor(null)}
               items={[
+                ...(TOUCH_NOTES ? touchItems : []),
                 { key: 'full', label: '全宽显示', icon: Maximize2, checked: props.fullWidth, onSelect: props.onToggleFullWidth },
                 'sep',
                 { key: 'trash', label: '移到回收站', icon: Trash2, danger: true, onSelect: props.onTrash },
@@ -841,7 +1171,7 @@ function PageHeading({ pageId, icon, hasCover, title, readOnly, onIcon, onAddCov
       {kind === 'anchor' && (
         <div className="nt-kind-row" data-tight="1">
           <span className="nt-kind-tag"><Hash size={11} />锚点</span>
-          <span className="nt-kind-note">标题就是这个词；在别的页面里选中它按 Ctrl+Shift+R，或者打 【【</span>
+          <span className="nt-kind-note">标题就是这个词；在别的页面里选中它{keyHint('按 Ctrl+Shift+R', '设成锚点')}，或者打 【【</span>
         </div>
       )}
       <textarea

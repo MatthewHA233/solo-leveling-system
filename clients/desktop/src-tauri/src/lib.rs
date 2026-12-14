@@ -23,6 +23,7 @@ mod protocol_pass;
 mod protocol;
 mod protocol_charter;
 mod protocol_genesis;
+mod protocol_sync;
 mod anthropic;
 mod anthropic_stream;
 mod gemini;
@@ -37,7 +38,13 @@ mod watch_usage;
 mod lock_screen;
 mod sync_discovery;
 mod sync_engine;
+mod sync_conflicts;
+mod sync_videos;
 mod chat_audio;
+mod chat_media;
+mod data_dir;
+mod storage;
+mod storage_files;
 mod fish_tts;
 mod perception;
 mod qwen_asr;
@@ -970,42 +977,6 @@ async fn open_url_in_browser(url: String) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-async fn migrate_database(
-    new_path: String,
-    state: tauri::State<'_, Arc<AppState>>,
-) -> Result<String, String> {
-    log::info!("[Database] 收到迁移请求: {}", new_path);
-
-    // 获取旧数据库
-    let old_db = {
-        let db_guard = state.db.read().await;
-        db_guard.as_ref()
-            .ok_or("数据库未初始化")?
-            .clone()
-    };
-
-    let new_data_dir = std::path::PathBuf::from(&new_path);
-
-    // 执行迁移
-    let new_db = Database::migrate_to(new_data_dir, &old_db)?;
-    let new_db_path = new_db.get_db_path().to_string_lossy().to_string();
-
-    // 更新状态
-    {
-        let mut db_guard = state.db.write().await;
-        *db_guard = Some(Arc::new(new_db));
-    }
-
-    {
-        let mut path_guard = state.db_path.write().await;
-        *path_guard = new_db_path.clone();
-    }
-
-    log::info!("[Database] 迁移完成: {}", new_db_path);
-    Ok(new_db_path)
-}
-
 // ── B 站视频资产 ──
 
 #[tauri::command]
@@ -1932,6 +1903,8 @@ pub fn run() {
             #[cfg(windows)]
             let main_builder = main_builder.decorations(false).shadow(false).transparent(true);
             with_dev_browser_args(main_builder).build()?;
+            // 设置里换过去的数据文件夹打不开、这次用的是默认位置：告诉主人（规则见 data_dir.rs）
+            data_dir::notify_fallback(app.handle());
 
             // 注册专注锁 Native Messaging host（幂等；失败只降级，不阻断启动）
             focus_lock::register_native_host();
@@ -1967,6 +1940,8 @@ pub fn run() {
 
                 // 昼夜表一有写入就把变化推给已链接设备
                 sync_engine::spawn_change_pusher(db_clone.clone());
+                // 笔记一有写入就告诉手机哪几页变了
+                sync_engine::spawn_notes_notifier(db_clone.clone());
 
                 // 启动后台同步：等 HTTP server 起来 + 多播广播完成，再扫一遍已链接设备
                 let db_for_startup_sync = db_clone.clone();
@@ -2117,7 +2092,19 @@ pub fn run() {
             omni_stop,
             omni_tool_result,
             get_db_info,
-            migrate_database,
+            storage::get_storage_report,
+            data_dir::check_data_dir_target,
+            data_dir::start_data_dir_move,
+            data_dir::cancel_data_dir_move,
+            data_dir::delete_previous_data_dir,
+            chat_media::list_chat_media_sessions,
+            chat_media::clean_chat_session_media,
+            chat_media::restore_chat_session_media,
+            chat_media::fetch_back_chat_media,
+            storage_files::list_storage_files,
+            storage_files::list_orphan_files,
+            storage_files::preview_old_files,
+            storage_files::delete_storage_files,
             get_screenshot_settings,
             update_screenshot_settings,
             get_screenshot_storage_info,

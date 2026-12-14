@@ -10,14 +10,17 @@
 //   （主人：「最开始和结束的时候，滚动可以连上前一天和后一天」；要比平常多滚一点才跳，免得一带就过去）；每走一步镜头滑到正轮到的那一格、让它居中；
 //   图底下一行字幕说这一步是什么，再下面是一步一格的时间条。
 //   镜头是自己一帧帧算的位移（transform），不靠 CSS 过渡：系统关了动画时照样会滑。
+//   手机里（TOUCH_NOTES）没有滚轮：手指在图上往左 / 往上划 = 往后走（划得越长走得越多），往右 / 往下 = 往回走；
+//   到头了再多划一截，连到前一天 / 后一天。时间条可以按住左右拖；底下多两颗键「上一步」「下一步」。
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { CircleHelp, Pause, Play, RotateCcw } from 'lucide-react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { ChevronLeft, ChevronRight, CircleHelp, Pause, Play, RotateCcw } from 'lucide-react'
 import type { AnchorEvent } from '../../lib/notes-api'
 import { fetchOutline, type OutlineNode } from './anchor-outline'
 import { ancestorsOf, pageTitle, type PageIndex } from './note-model'
 import { asSentenceCategory, SENTENCE_CATEGORY_COLOR } from './note-visuals'
 import { openNotePage } from './notes-store'
+import { TOUCH_NOTES } from './touch-notes'
 
 const STEP_MS = 900
 /** 镜头滑到位用多久 */
@@ -30,6 +33,12 @@ const WHEEL_GAP_MS = 110
 const WHEEL_LEAVE = 160
 /** 刚走完一步、刚进这一天的这段时间里不跳 */
 const LEAVE_QUIET_MS = 320
+/** 手机：手指划这么远走一步 */
+const SWIPE_STEP_PX = 48
+/** 手机：手指挪出这么远才算在划（没挪出去是点了一下） */
+const SWIPE_SLOP_PX = 10
+/** 手机：到头以后再多划这么多步，松手就连到另一天 */
+const SWIPE_LEAVE_STEPS = 2
 
 interface Revision {
   readonly step: number
@@ -271,6 +280,54 @@ export default function DayGrowth(props: {
     return () => stage.removeEventListener('wheel', onWheel)
   }, [ready])
 
+  // 手机：手指划 = 走（见文件头）。按的是图上的结点也照样能划；没挪就松手是点了那个结点
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage || !TOUCH_NOTES) return
+    const onDown = (e: PointerEvent) => {
+      if (e.pointerType !== 'touch' || !e.isPrimary) return
+      const sx = e.clientX
+      const sy = e.clientY
+      const from = live.current.cur
+      let axis: 'x' | 'y' | null = null
+      let overshoot = 0
+      const onMove = (ev: PointerEvent) => {
+        if (ev.pointerId !== e.pointerId) return
+        const dx = ev.clientX - sx
+        const dy = ev.clientY - sy
+        if (!axis) {
+          if (Math.hypot(dx, dy) < SWIPE_SLOP_PX) return
+          axis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y'
+        }
+        // 往左、往上划是往后走
+        const steps = Math.trunc(-(axis === 'x' ? dx : dy) / SWIPE_STEP_PX)
+        const end = live.current.last
+        const want = from + steps
+        const next = Math.max(0, Math.min(end, want))
+        overshoot = want - next
+        setPlaying(false)
+        setCur(next)
+      }
+      const onUp = (ev: PointerEvent) => {
+        if (ev.pointerId !== e.pointerId) return
+        window.removeEventListener('pointermove', onMove)
+        window.removeEventListener('pointerup', onUp)
+        window.removeEventListener('pointercancel', onUp)
+        if (!axis) return
+        // 划过了：这一下不再算点了结点
+        const eat = (ce: MouseEvent) => { ce.stopPropagation(); ce.preventDefault() }
+        window.addEventListener('click', eat, true)
+        window.setTimeout(() => window.removeEventListener('click', eat, true), 350)
+        if (ev.type === 'pointerup' && Math.abs(overshoot) >= SWIPE_LEAVE_STEPS) leave.current(overshoot > 0 ? 1 : -1)
+      }
+      window.addEventListener('pointermove', onMove)
+      window.addEventListener('pointerup', onUp)
+      window.addEventListener('pointercancel', onUp)
+    }
+    stage.addEventListener('pointerdown', onDown)
+    return () => stage.removeEventListener('pointerdown', onDown)
+  }, [ready])
+
   useEffect(() => {
     const stage = stageRef.current
     if (!stage) return
@@ -291,8 +348,12 @@ export default function DayGrowth(props: {
     if (!node) return
     const stageRect = stage.getBoundingClientRect()
     const rect = node.getBoundingClientRect()
-    // 结点现在离正中差多少，镜头就再挪多少
-    const toX = cam.x + (stageRect.left + stageRect.width / 2) - (rect.left + rect.width / 2)
+    // 结点现在离正中差多少，镜头就再挪多少。
+    //   手机屏幕窄，放正中只看得到它左边一列：改成靠右放（右边留一点），左边多露出几层上级
+    const focusX = TOUCH_NOTES
+      ? Math.max(stageRect.left + stageRect.width / 2, stageRect.right - 16 - rect.width / 2)
+      : stageRect.left + stageRect.width / 2
+    const toX = cam.x + focusX - (rect.left + rect.width / 2)
     const toY = cam.y + (stageRect.top + stageRect.height / 2) - (rect.top + rect.height / 2)
     const put = (x: number, y: number) => {
       cam.x = x
@@ -313,6 +374,35 @@ export default function DayGrowth(props: {
     cam.raf = requestAnimationFrame(tick)
   }, [cur, tree, stageSize])
   useEffect(() => () => cancelAnimationFrame(camera.current.raf), [])
+
+  /** 手机：按住时间条左右拖，拖到哪一格看哪一步 */
+  const scrub = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!TOUCH_NOTES || e.pointerType !== 'touch') return
+    const bar = e.currentTarget
+    const seek = (x: number) => {
+      const r = bar.getBoundingClientRect()
+      const i = Math.floor(((x - r.left) / Math.max(1, r.width)) * (last + 1))
+      setPlaying(false)
+      setCur(Math.max(0, Math.min(last, i)))
+    }
+    seek(e.clientX)
+    const onMove = (ev: PointerEvent) => { if (ev.pointerId === e.pointerId) seek(ev.clientX) }
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== e.pointerId) return
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+  }
+  /** 手机：上一步 / 下一步的键。到头了再按，连到前一天 / 后一天 */
+  const stepBy = (dir: 1 | -1) => {
+    setPlaying(false)
+    if ((dir > 0 && cur >= last) || (dir < 0 && cur <= 0)) { leave.current(dir); return }
+    setCur((c) => Math.max(0, Math.min(last, c + dir)))
+  }
 
   if (!outlines) return <div className="tl-grow-loading">正在还原那时候的树…</div>
   const now = ordered[Math.min(cur, last)]
@@ -345,13 +435,22 @@ export default function DayGrowth(props: {
         </button>
         <span className="tl-grow-clock">{now ? now.at.slice(11, 16) : ''}</span>
         {/* 一步一格：点哪一格就看那一步时树长成什么样 */}
-        <div className="tl-steps" role="slider" aria-valuemin={1} aria-valuemax={last + 1} aria-valuenow={cur + 1} aria-label="这一天的第几步">
+        <div className="tl-steps" role="slider" aria-valuemin={1} aria-valuemax={last + 1} aria-valuenow={cur + 1} aria-label="这一天的第几步"
+          onPointerDown={TOUCH_NOTES ? scrub : undefined}>
           {ordered.map((e, i) => (
             <button key={i} type="button" className="tl-step" data-done={i <= cur ? '1' : undefined} data-now={i === cur ? '1' : undefined}
               data-kind={e.kind} data-tip={e.at.slice(11, 16)} aria-label={`第 ${i + 1} 步`} onClick={() => { setPlaying(false); setCur(i) }} />
           ))}
         </div>
         <span className="tl-grow-count">{Math.min(cur, last) + 1} / {last + 1}</span>
+        {TOUCH_NOTES && (
+          <>
+            <button type="button" className="ti-key tl-grow-key" aria-label="上一步" data-tip={cur <= 0 ? '到前一天' : '上一步'}
+              onClick={() => stepBy(-1)}><ChevronLeft size={16} /></button>
+            <button type="button" className="ti-key tl-grow-key" aria-label="下一步" data-tip={cur >= last ? '到后一天' : '下一步'}
+              onClick={() => stepBy(1)}><ChevronRight size={16} /></button>
+          </>
+        )}
       </div>
     </div>
   )

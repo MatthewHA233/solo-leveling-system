@@ -1,0 +1,300 @@
+/* ══════════════════════════════════════════════
+   手机里的笔记网页：外观和手机端别的页面一样 —— 白底、平面、克制，不要钛板、凹槽、凸起键、发光
+   电脑端样式表打包时已经自动转成浅色（notes-mobile.light-theme.ts），这里逐条盖掉转得不好的、补上手机的样子。
+   颜色以手机端 clients/mobile/src/theme.ts 为准：
+     bg #F4F4F1 页面底 / surface #FFFFFF 卡面 / sunk #EEEDE9 输入框 / line #E7E6E1 分隔线
+     ink #23242A 主文字 / inkSoft #74757C 次要 / inkFaint #AEAFB4 弱 / accent #3E63DD 主强调 / accentSoft #E9EDFB / danger #E5484D
+   ══════════════════════════════════════════════ */
+
+:root {
+  --nm-bg: #F4F4F1;
+  --nm-surface: #FFFFFF;
+  --nm-sunk: #EEEDE9;
+  --nm-line: #E7E6E1;
+  --nm-line-soft: #F0EFEB;
+  --nm-ink: #23242A;
+  --nm-ink-soft: #74757C;
+  --nm-ink-faint: #AEAFB4;
+  --nm-accent: #3E63DD;
+  --nm-accent-soft: #E9EDFB;
+  --nm-danger: #E5484D;
+  --nm-font: -apple-system, 'Roboto', 'Noto Sans CJK SC', 'Noto Sans SC', 'PingFang SC', sans-serif;
+  --nm-pop-shadow: 0 0 0 1px rgba(35, 36, 42, 0.06), 0 8px 28px rgba(20, 20, 24, 0.12);
+
+  /* 电脑端的材质变量换成手机的颜色；拉丝、蜂窝纹去掉 */
+  --ti-plate: var(--nm-surface);
+  --ti-well: var(--nm-sunk);
+  --ti-text: var(--nm-ink);
+  --ti-text-dim: #3C3D44;
+  --ti-text-muted: var(--nm-ink-soft);
+  --ti-text-faint: var(--nm-ink-faint);
+  --ti-led: var(--nm-accent);
+  --ti-led-hi: var(--nm-accent);
+  --ti-led-glow: transparent;
+  --ti-ok: #30A46C;
+  --ti-sys: var(--nm-accent);
+  --ti-ice: var(--nm-accent);
+  --ti-ice-hi: var(--nm-accent);
+  --ti-brushed: none;
+  --ti-hex: none;
+  --ti-font-tech: var(--nm-font);
+}
+
+html, body { background: var(--nm-surface); color: var(--nm-ink); font-family: var(--nm-font); }
+::-webkit-scrollbar { width: 3px; height: 3px; }
+::-webkit-scrollbar-thumb { background: rgba(35, 36, 42, 0.14); }
+* { scrollbar-color: rgba(35, 36, 42, 0.16) transparent; }
+::selection { background: rgba(62, 99, 221, 0.18); }
+
+.nt-root { color: var(--nm-ink); font-family: var(--nm-font); background: var(--nm-surface); }
+.nt-root *:not(code):not(pre):not(pre *) { font-family: inherit; }
+.nt-main { background: var(--nm-surface); }
+
+/* ── 左栏（抽屉） ── */
+.nt-sidebar {
+  background: var(--nm-bg);
+  border-right: none;
+  box-shadow: none;
+}
+.nt-root[data-compact="1"] .nt-sidebar { box-shadow: 0 0 32px rgba(20, 20, 24, 0.16); }
+.nt-side-mask { background: rgba(20, 20, 24, 0.32); }
+
+.nt-search-key {
+  height: 36px; padding: 0 10px 0 12px; border-radius: 10px;
+  background: var(--nm-surface); box-shadow: 0 0 0 1px var(--nm-line);
+  color: var(--nm-ink-faint); font-size: 14px;
+}
+.nt-search-key:hover { color: var(--nm-ink-soft); box-shadow: 0 0 0 1px var(--nm-line); }
+.nt-keycap, .ti-keycap { display: none !important; }
+
+.nt-side-scroll > .nt-section,
+.nt-side-scroll > .nt-section:first-child { box-shadow: none; margin-top: 6px; padding-top: 12px; }
+.nt-section-label {
+  font-size: 12.5px; font-weight: 600; font-style: normal; letter-spacing: 0.02em;
+  color: var(--nm-ink-soft);
+}
+.pt-section-rule { display: none; }
+.nt-subsection { color: var(--nm-ink-faint); font-size: 12px; }
+
+.nt-row { height: 40px; }
+.nt-guide { background: none; }
+.nt-row-body { border-radius: 10px; gap: 8px; }
+.nt-row:hover:not([data-selected="1"]) > .nt-row-body { background: transparent; }
+.nt-row:active > .nt-row-body { background: rgba(35, 36, 42, 0.05); }
+.nt-row[data-selected="1"] > .nt-row-body { background: var(--nm-accent-soft); box-shadow: none; }
+.nt-row[data-selected="1"] .nt-row-title { color: var(--nm-accent); font-weight: 600; }
+.nt-row-title { font-size: 15px; color: var(--nm-ink); }
+.nt-row-icon { color: var(--nm-ink-soft); font-size: 16px; width: 20px; }
+.nt-caret { color: var(--nm-ink-faint); width: 20px; height: 20px; }
+.nt-caret:hover { background: transparent; color: var(--nm-ink-soft); }
+.nt-row-key {
+  width: 28px; height: 28px; border-radius: 8px;
+  background: transparent; box-shadow: none; color: var(--nm-ink-soft);
+}
+.nt-row-key:hover, .nt-row-key[data-danger="1"]:hover { background: rgba(35, 36, 42, 0.06); box-shadow: none; color: var(--nm-ink); }
+.nt-count {
+  background: transparent; box-shadow: none; color: var(--nm-ink-faint);
+  font-family: var(--nm-font); font-size: 12px;
+}
+.nt-pin-mark { color: var(--nm-ink-faint); }
+.nt-side-empty { color: var(--nm-ink-faint); }
+.nt-row[data-drop="before"]::before, .nt-row[data-drop="after"]::after { box-shadow: none; background: var(--nm-accent); }
+.nt-row[data-drop="inside"] > .nt-row-body { background: var(--nm-accent-soft); box-shadow: inset 0 0 0 1.5px var(--nm-accent); }
+
+.ti-groove-h { height: 1px; border: none; background: var(--nm-line); }
+.ti-groove-v { width: 1px; border: none; background: var(--nm-line); }
+.nt-side-foot { padding: 10px 12px 12px; }
+
+/* ── 键：文字或浅底圆角，没有凸起、高光、描边 ── */
+.ti-key {
+  color: var(--nm-ink); font-weight: 600;
+  background: var(--nm-sunk); box-shadow: none; border-radius: 10px;
+  text-shadow: none;
+}
+.ti-key:hover:not(:disabled) { background: #E6E5E0; box-shadow: none; color: var(--nm-ink); }
+.ti-key:active:not(:disabled) { background: #DFDED9; box-shadow: none; transform: none; }
+.ti-key[data-active="1"] { background: var(--nm-accent-soft); color: var(--nm-accent); box-shadow: none; }
+.ti-key:disabled { opacity: 0.45; }
+.ti-key-primary, .ti-key-primary:hover:not(:disabled) { background: var(--nm-accent); color: #FFFFFF; box-shadow: none; font-weight: 600; }
+.ti-key-primary:active:not(:disabled) { background: #3557C4; }
+.ti-key-primary:disabled { background: var(--nm-sunk); color: var(--nm-ink-faint); box-shadow: none; }
+.ti-key-danger, .ti-key-danger:hover:not(:disabled) { background: #FCE8E8; color: var(--nm-danger); box-shadow: none; }
+.nt-foot-key { height: 40px; font-size: 14px; }
+.nt-mini-key { height: 30px; padding: 0 10px; font-size: 13px; border-radius: 8px; }
+.nt-mini-key[data-danger="1"] { color: var(--nm-danger); }
+.nt-ghost-key { color: var(--nm-ink-faint); }
+.nt-ghost-key:hover { background: rgba(35, 36, 42, 0.05); color: var(--nm-ink-soft); }
+.ti-dot { box-shadow: none !important; }
+
+.nt-nav-key { color: var(--nm-ink-soft); border-radius: 10px; background: transparent; }
+.nt-nav-key:hover:not(:disabled) { background: transparent; color: var(--nm-ink); }
+.nt-nav-key:active:not(:disabled) { background: rgba(35, 36, 42, 0.06); }
+
+/* ── 顶条：路径 + 保存 + 键，底下一条细线 ── */
+.nt-topbar { background: var(--nm-surface); }
+.nt-topbar::after { border-top: none; border-bottom: none; height: 1px; background: var(--nm-line-soft); }
+.nt-crumb { color: var(--nm-ink-soft); font-size: 14px; }
+.nt-crumb:hover:not([data-current="1"]) { background: transparent; color: var(--nm-ink); }
+.nt-crumb[data-current="1"] { color: var(--nm-ink); font-weight: 600; }
+.nt-crumb-sep { color: var(--nm-ink-faint); }
+.nt-save { background: transparent; box-shadow: none; color: var(--nm-ink-faint); }
+.nt-save-dot { box-shadow: none !important; background: var(--nm-ink-faint); }
+.nt-save[data-state="saved"] .nt-save-dot { background: #30A46C; }
+.nt-save[data-state="dirty"] .nt-save-dot { background: #C99A33; }
+.nt-save[data-state="saving"] .nt-save-dot { background: var(--nm-accent); }
+.nt-save[data-state="error"], .nt-save[data-state="error"] .nt-save-dot { color: var(--nm-danger); background: transparent; }
+.nt-save[data-state="error"] .nt-save-dot { background: var(--nm-danger); }
+
+/* ── 页面：封面、图标、标题 ── */
+.nt-cover { box-shadow: none; }
+.nt-page-icon:hover:not(:disabled) { background: transparent; }
+.nt-title { color: var(--nm-ink); font-weight: 700; letter-spacing: 0; }
+.nt-title::placeholder { color: var(--nm-ink-faint); }
+.nt-page-empty { color: var(--nm-ink-faint); }
+.nt-empty-title { font-style: normal; font-weight: 700; letter-spacing: 0; color: var(--nm-ink); }
+.nt-empty-sub { color: var(--nm-ink-soft); }
+.nt-error, .nt-trash-banner {
+  background: #FCE8E8; box-shadow: none; border-radius: 10px; color: var(--nm-danger);
+}
+.nt-trash-banner { background: var(--nm-bg); color: var(--nm-ink-soft); }
+
+/* ── 浮层、菜单、搜索框、确认框：白底圆角卡片 + 很淡的投影（手机端弹层那样），不要钛板倒角 ── */
+.nt-float, .nt-search-panel, .ti-plate {
+  background: var(--nm-surface);
+  color: var(--nm-ink);
+  border-radius: 14px;
+  box-shadow: var(--nm-pop-shadow);
+}
+.nt-float-title { font-style: normal; font-weight: 600; letter-spacing: 0; color: var(--nm-ink-soft); }
+.nt-float-error { color: var(--nm-danger); }
+.nt-menu-item { height: 42px; padding: 0 12px; border-radius: 10px; font-size: 15px; color: var(--nm-ink); }
+.nt-menu-item:hover { background: rgba(35, 36, 42, 0.05); color: var(--nm-ink); }
+.nt-menu-item[data-danger="1"], .nt-menu-item[data-danger="1"]:hover { color: var(--nm-danger); }
+.nt-menu-item[data-danger="1"]:hover { background: #FCE8E8; }
+.nt-menu-icon { color: var(--nm-ink-soft); }
+.nt-menu-hint { color: var(--nm-ink-faint); }
+.nt-menu-sep { height: 1px; border: none; background: var(--nm-line-soft); margin: 4px 8px; }
+
+.nt-search-backdrop { background: rgba(20, 20, 24, 0.32); padding-top: 8vh; }
+.nt-search-input-row::after { border: none; height: 1px; background: var(--nm-line-soft); }
+.nt-search-input { color: var(--nm-ink); font-size: 16px; }
+.nt-search-label { font-weight: 600; letter-spacing: 0.02em; color: var(--nm-ink-faint); }
+.nt-search-row { border-radius: 10px; color: var(--nm-ink); }
+.nt-search-row[data-active="1"] { background: var(--nm-accent-soft); box-shadow: none; }
+
+/* 输入框：浅灰凹陷底，没有内阴影 */
+.nt-inline-input, .ti-well {
+  background: var(--nm-sunk); box-shadow: none; border-radius: 8px; color: var(--nm-ink);
+}
+
+/* 确认框（shims/ConfirmDialog.tsx） */
+.nm-dialog-mask {
+  position: fixed; inset: 0; z-index: 99990;
+  display: flex; align-items: center; justify-content: center; padding: 0 28px;
+  background: rgba(20, 20, 24, 0.45);
+  animation: nm-fade-in 0.15s ease-out;
+}
+.nm-dialog {
+  width: 100%; max-width: 360px;
+  padding: 20px 22px 14px; border-radius: 18px;
+  background: var(--nm-surface); color: var(--nm-ink);
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.2);
+}
+.nm-dialog-title { font-size: 17px; font-weight: 700; margin-bottom: 10px; }
+.nm-dialog-question { font-size: 14px; line-height: 1.55; color: var(--nm-ink); margin-bottom: 12px; }
+.nm-dialog-details { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; font-size: 13.5px; line-height: 1.6; color: var(--nm-ink-soft); }
+.nm-dialog-keys { display: flex; justify-content: flex-end; gap: 8px; }
+.nm-dialog-keys button {
+  border: none; border-radius: 12px; padding: 10px 18px;
+  font-family: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
+}
+.nm-dialog-cancel { background: transparent; color: var(--nm-ink-soft); }
+.nm-dialog-ok { background: var(--nm-accent); color: #FFFFFF; padding: 10px 22px !important; }
+.nm-dialog-ok[data-danger="1"] { background: var(--nm-danger); }
+
+/* ── 编辑器（BlockNote 浅色）：电脑端在 .nt-editor 上压的深色变量换回浅色 ── */
+.bn-root.nt-editor[data-color-scheme] {
+  --bn-colors-editor-text: var(--nm-ink);
+  --bn-colors-editor-background: transparent;
+  --bn-colors-menu-text: var(--nm-ink);
+  --bn-colors-menu-background: var(--nm-surface);
+  --bn-colors-tooltip-text: var(--nm-ink);
+  --bn-colors-tooltip-background: var(--nm-sunk);
+  --bn-colors-hovered-text: var(--nm-ink);
+  --bn-colors-hovered-background: rgba(35, 36, 42, 0.05);
+  --bn-colors-selected-text: #FFFFFF;
+  --bn-colors-selected-background: var(--nm-accent);
+  --bn-colors-disabled-text: var(--nm-ink-faint);
+  --bn-colors-disabled-background: var(--nm-sunk);
+  --bn-colors-shadow: rgba(20, 20, 24, 0.12);
+  --bn-colors-border: var(--nm-line);
+  --bn-colors-side-menu: var(--nm-ink-faint);
+  /* 文字色 / 底色：BlockNote 自带的浅色那一套 */
+  --bn-colors-highlights-gray-text: #9B9A97;
+  --bn-colors-highlights-gray-background: #EBECED;
+  --bn-colors-highlights-brown-text: #64473A;
+  --bn-colors-highlights-brown-background: #E9E5E3;
+  --bn-colors-highlights-red-text: #E03E3E;
+  --bn-colors-highlights-red-background: #FBE4E4;
+  --bn-colors-highlights-orange-text: #D9730D;
+  --bn-colors-highlights-orange-background: #F6E9D9;
+  --bn-colors-highlights-yellow-text: #DFAB01;
+  --bn-colors-highlights-yellow-background: #FBF3DB;
+  --bn-colors-highlights-green-text: #4D6461;
+  --bn-colors-highlights-green-background: #DDEDEA;
+  --bn-colors-highlights-blue-text: #0B6E99;
+  --bn-colors-highlights-blue-background: #DDEBF1;
+  --bn-colors-highlights-purple-text: #6940A5;
+  --bn-colors-highlights-purple-background: #EAE4F2;
+  --bn-colors-highlights-pink-text: #AD1A72;
+  --bn-colors-highlights-pink-background: #F4DFEB;
+  --bn-font-family: var(--nm-font);
+  --bn-border-radius: 12px;
+  --bn-shadow-medium: var(--nm-pop-shadow);
+}
+.nt-editor .bn-editor { font-size: 16px; line-height: 1.75; }
+.nt-editor ::selection { background: rgba(62, 99, 221, 0.18); }
+.nt-editor [data-content-type="heading"] { color: var(--nm-ink); }
+.nt-editor [data-content-type="quote"] blockquote { border-left: 3px solid var(--nm-line); padding-left: 14px; color: var(--nm-ink-soft); background: none; }
+.nt-editor [data-content-type="divider"] hr { height: 1px; border: none; background: var(--nm-line); }
+.nt-editor .bn-block-content[data-content-type="codeBlock"] { background: var(--nm-bg); box-shadow: none; border-radius: 10px; color: var(--nm-ink); }
+.nt-editor .bn-block-content[data-content-type="codeBlock"] > div > select > option { color: var(--nm-ink); background: var(--nm-surface); }
+
+/* 编辑器的菜单（Mantine）：白底圆角卡片 */
+.bn-container .mantine-Menu-dropdown,
+.bn-container .mantine-Popover-dropdown,
+.bn-suggestion-menu, .bn-formatting-toolbar, .bn-link-toolbar, .bn-panel, .bn-toolbar {
+  background: var(--nm-surface) !important;
+  border: none !important;
+  border-radius: 14px !important;
+  box-shadow: var(--nm-pop-shadow) !important;
+}
+
+/* 顶条上的小键：只留图标，不垫底色 */
+.nt-topbar .ti-key:not(.ti-key-primary) { background: transparent; }
+.nt-topbar .ti-key:not(.ti-key-primary):active { background: rgba(35, 36, 42, 0.06); }
+.nt-thoughts-side { border-right: none; box-shadow: none; }
+.nt-thoughts-title { font-weight: 700; letter-spacing: 0; }
+
+/* ── 手机上没有键盘快捷键：讲快捷键的小字都不出（句子里的半句由 components/notes/touch-notes.ts 换说法） ── */
+.nt-keycap, .ti-keycap, kbd,
+.nt-menu-hint, .nt-bm-hint, .nt-drop-hint, .dm-hint:not([data-touch]) { display: none !important; }
+/* 编辑器工具栏按钮的悬浮说明（里面带快捷键）：手机上不出 */
+.bn-tooltip, .mantine-Tooltip-tooltip { display: none !important; }
+
+/* ── 触屏（版式在 mobile.css 末尾）：长按看说明的那一条，和安卓的 toast 一个样子 ── */
+.nm-tip { background: rgba(35, 36, 42, 0.92); color: #FFFFFF; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16); }
+.tl-day-key:disabled { opacity: 0.3; }
+/* 菜单里能开关的项（PopMenu 的 checked）：电脑端是一颗灯，关着是深灰的点，白底上像是开着。改成关着空心一圈、开着实心蓝 */
+.nt-menu-item .ti-dot { width: 10px !important; height: 10px !important; border-radius: 50%; }
+.nt-menu-item .ti-dot:not([style*="--ti-led"]) { background: transparent !important; box-shadow: inset 0 0 0 1.5px #C9C8C3 !important; }
+.nt-menu-item .ti-dot[style*="--ti-led"] { background: var(--nm-accent) !important; box-shadow: none !important; }
+html.nm-narrow .nt-float.nt-peek { background: var(--nm-surface); }
+/* 手指点过的地方会一直算「停在上面」：菜单项、行的悬停底色不要留着，按下去时给一下反馈就够 */
+.nt-menu-item:hover { background: transparent; }
+.nt-menu-item:active { background: rgba(35, 36, 42, 0.06); }
+/* 顶条上的动作键不要整块填色（盖过 .ti-key-primary）：浅蓝底、蓝字，和顶条一样平 */
+.nt-topbar .nt-bar-key.ti-key-primary, .nt-topbar .nt-bar-key.ti-key-primary:hover:not(:disabled) {
+  background: var(--nm-accent-soft); color: var(--nm-accent); font-weight: 600;
+}
+.nt-topbar .nt-bar-key.ti-key-primary:active:not(:disabled) { background: rgba(62, 99, 221, 0.16); }

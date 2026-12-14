@@ -1,0 +1,225 @@
+/* ══════════════════════════════════════════════
+   手机里的笔记网页：版式（窄屏上怎么摆）。颜色和样子在 mobile-theme.css
+   电脑端的 notes.css 一行不动；这里靠 NotesView 的 compact（data-compact="1"）认出窄屏
+   ══════════════════════════════════════════════ */
+
+html, body, #root { height: 100%; }
+body {
+  overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  overscroll-behavior: none;
+}
+#root { display: flex; flex-direction: column; }
+/* 电脑端 NotesPanel 那一层：一列弹性盒占满 */
+.nm-shell { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+
+/* ── 左栏 = 抽屉：收着时滑到屏幕外，打开从左边滑出来、盖在正文上，后面一层遮罩 ── */
+.nt-root[data-compact="1"] .nt-sidebar {
+  display: flex;
+  position: absolute; z-index: 60; top: 0; bottom: 0; left: 0;
+  width: min(84vw, 320px);
+  transform: translateX(0);
+  transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0s;
+}
+.nt-root[data-compact="1"][data-side-hidden="1"] .nt-sidebar {
+  transform: translateX(-104%);
+  visibility: hidden;
+  transition: transform 0.2s ease-in, visibility 0s 0.2s;
+}
+.nt-side-mask {
+  position: absolute; inset: 0; z-index: 59;
+  animation: nm-fade-in 0.2s ease-out;
+}
+@keyframes nm-fade-in { from { opacity: 0; } to { opacity: 1; } }
+
+/* 抽屉顶上：搜索框 + 收起键一行 */
+.nt-root[data-compact="1"] .nt-side-top { display: flex; align-items: center; gap: 6px; padding: 10px 10px 6px 12px; }
+.nt-root[data-compact="1"] .nt-search-key { flex: 1; min-width: 0; }
+.nt-side-close { flex: none; width: 36px !important; height: 36px !important; }
+
+/* 左上角的四颗键（左栏、上一个、下一个、刷新）：电脑端都有，手机上也都留着。
+   顶条上的路径只留当前这一页（见文件末尾「顶条」），四颗键加名字加一颗动作键放得下 */
+.nt-root[data-compact="1"] .nt-nav { left: 4px; top: 4px; gap: 0; }
+.nt-root[data-compact="1"] .nt-nav-key { width: 36px; height: 36px; }
+.nt-root[data-compact="1"] .nt-main .nt-topbar { padding-left: 150px; padding-right: 6px; height: 44px; gap: 2px; }
+.nt-root[data-compact="1"] .nt-topbar-bare { padding-left: 150px !important; padding-right: 8px !important; min-height: 44px; height: 44px; gap: 6px; }
+
+/* 正文：左右边距收窄 */
+.nt-root[data-compact="1"] .nt-heading { padding: 28px 20px 2px; }
+.nt-root[data-compact="1"] .nt-heading[data-cover="1"] { padding-top: 0; }
+.nt-root[data-compact="1"] .nt-cover { height: 150px; }
+.nt-root[data-compact="1"] .nt-page-icon { width: 60px; height: 60px; font-size: 46px; }
+.nt-root[data-compact="1"] .nt-heading[data-cover="1"] .nt-page-icon { margin-top: -30px; }
+.nt-root[data-compact="1"] .nt-title { font-size: 26px; }
+.nt-root[data-compact="1"] .nt-editor .bn-editor { padding-inline: 20px; }
+
+/* 右边那一栏（树状图里打开的页面）：窄屏上 NotesView 不分栏；万一出现，盖满 */
+.nt-root[data-compact="1"] .nt-split-pane { position: absolute; inset: 0; z-index: 50; flex-basis: auto !important; }
+.nt-root[data-compact="1"] .nt-split-grip { display: none; }
+
+/* 正文右边你的那一栏：不再给它让出 420px，开着时盖在正文右半边 */
+.nt-root[data-compact="1"] .nt-page-scroll[data-side="1"] .nt-page-column { padding-right: 0; }
+.nt-root[data-compact="1"] .nt-side-col { right: 0; width: min(72vw, 300px); }
+
+/* ── 骨架屏：页面还没读出来时（照 wolai：封面一块浅灰、压在封面下沿的图标小方块、一条粗的标题、几条细的正文） ── */
+.nt-page-empty[data-loading="1"] {
+  position: relative; display: block; flex: 1; min-height: 100%;
+  color: transparent; font-size: 0; user-select: none;
+  background: linear-gradient(#F0F0F0, #F0F0F0) top left / 100% 150px no-repeat;
+}
+/* 标题一条粗的；它的影子往下复制成几条细的正文（负的扩展量把影子压细） */
+.nt-page-empty[data-loading="1"]::before {
+  content: ''; position: absolute; left: 20px; right: 20px; top: 212px; height: 30px;
+  border-radius: 15px; background: #F0F0F0;
+  box-shadow: 0 58px 0 -8px #F0F0F0, 0 92px 0 -8px #F0F0F0, 0 126px 0 -8px #F0F0F0, 0 160px 0 -8px #F0F0F0;
+  animation: nm-skeleton 1.4s ease-in-out infinite;
+}
+.nt-page-empty[data-loading="1"]::after {
+  content: ''; position: absolute; left: 20px; top: 122px; width: 56px; height: 56px;
+  border-radius: 12px; background: #E8E8E8;
+  animation: nm-skeleton 1.4s ease-in-out infinite;
+}
+@keyframes nm-skeleton { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
+
+/* ── 几个两栏的视图：窄屏上改成一列 ── */
+/* 想法卡片：左边的统计和热力图挪到上面，卡片在下面 */
+.nt-root[data-compact="1"] .nt-thoughts { flex-direction: column; overflow-y: auto; }
+.nt-root[data-compact="1"] .nt-thoughts-side { width: auto; padding: 16px 20px 4px; overflow: visible; border-right: none; }
+.nt-root[data-compact="1"] .nt-thoughts-main { overflow: visible; padding: 8px 16px 30vh; }
+/* 语境库、本地笔记、树状锚点域：左右边距收窄 */
+.nt-root[data-compact="1"] .nt-library { padding: 10px 16px 0; }
+.nt-root[data-compact="1"] .dm-page { padding: 16px 16px 0; }
+
+/* ── 浮层（Floating.tsx 出的：菜单、锚点浮窗、引用列表、挑句子、移动到、图标…）：窄屏上一律贴底、整宽 ──
+   电脑端按锚点算好的位置和宽度写在行内样式里，这里用 !important 盖掉；面板外面变暗（大阴影），点外面 / 返回键关（sheet-dismiss.ts、host.ts） */
+html.nm-narrow .nt-float {
+  left: 0 !important; right: 0 !important; top: auto !important; bottom: 0 !important;
+  width: auto !important; max-width: none !important;
+  max-height: min(72vh, calc(100vh - 56px)) !important;
+  overflow-y: auto; overscroll-behavior: contain;
+  padding: 22px 12px calc(14px + env(safe-area-inset-bottom)) !important;
+  border-radius: 18px 18px 0 0 !important;
+  box-shadow: 0 0 0 100vmax rgba(20, 20, 24, 0.28) !important;
+  animation: nm-sheet-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+/* 顶上一条小把手 */
+html.nm-narrow .nt-float::before {
+  content: ''; position: absolute; top: 8px; left: 50%; width: 36px; height: 4px; margin-left: -18px;
+  border-radius: 2px; background: #DCDBD6;
+}
+@keyframes nm-sheet-in { from { transform: translateY(24px); } to { transform: none; } }
+/* 面板里面自己有限高、自己滚的列表：整块已经能滚了，放开 */
+html.nm-narrow .nt-float .nt-refs-list { max-height: none; }
+
+/* ══════════════════════════════════════════════
+   触屏：没有鼠标悬停、右键、滚轮（行为在 long-press.ts 和电脑端组件里挂着 TOUCH_NOTES 的那几处）
+   ══════════════════════════════════════════════ */
+
+/* ── 停上去才出来的小键：常显（手机上停不上去） ── */
+/* 左栏每行的「···」一直在；「＋」只在选中的那一行出（菜单里也有「新建子页面」），免得每行都挤两颗 */
+.nt-row .nt-row-key[aria-label="更多"] { opacity: 1; }
+.nt-row-key { width: 32px; height: 32px; }
+.nt-cover-actions, .nt-heading-actions,
+.nt-yield-add[data-bare="1"], .nt-sentence-pic, .nt-topic-keys,
+.nt-side-x, .nt-mute-key, .nt-unlink-key, .dm-yields .nt-alias-x { opacity: 1; }
+.nt-card-remove { display: inline-flex; width: 32px; height: 32px; align-items: center; justify-content: center; }
+
+/* ── 长按不要冒出系统的选字、拖图：这些地方长按是出菜单 ── */
+.nt-row, .dm-node, .dm-canvas, .nt-crumb, .nt-card-head, .tl-stage, .tl-steps {
+  -webkit-user-select: none; user-select: none;
+  -webkit-touch-callout: none;
+}
+[draggable="true"], .dm-node, .nt-row { -webkit-user-drag: none; }
+
+/* ── 树状图：手指拖画布、两指捏合由页面自己做（use-map-stage.ts），浏览器别抢 ── */
+.dm-canvas { touch-action: none; }
+/* 收起 / 展开的小圆点常显、点得到 */
+.dm-fold { opacity: 1; min-width: 20px; height: 20px; border-radius: 10px; font-size: 12px; transform: translate(-25%, -50%); }
+/* 点按区往外扩（不往结点里扩，不然短的结点整个被它盖住，点不中结点） */
+.dm-fold::after { content: ''; position: absolute; top: -9px; bottom: -9px; right: -10px; left: 50%; }
+/* 结点头上的四个点：选中的结点上出，点按区放大 */
+.dm-grip { width: 26px; height: 32px; margin-right: 2px; }
+.dm-grip::after { inset: -6px; width: auto; left: -6px; }
+/* 按住拿起来时：结点轻轻一沉，影子跟手 */
+.dm-ghost { transition: none; }
+/* 缩放那几颗键 */
+.dm-zoom-key { width: 40px; height: 40px; }
+.dm-hint[data-touch] { margin: -6px 0 8px; font-size: 12.5px; }
+
+/* ── 锚点回溯：手指划着走（DayGrowth.tsx） ── */
+.tl-stage, .tl-steps { touch-action: none; }
+.tl-grow-bar { padding: 6px 8px 0; gap: 6px; flex-wrap: wrap; }
+.tl-grow-key { width: 40px; height: 40px; }
+.tl-steps { order: 5; flex-basis: 100%; padding: 8px 0; gap: 4px; }
+.tl-step { height: 12px; flex: 1 1 10px; min-width: 6px; max-width: 28px; }
+.tl-bar-note { gap: 2px; margin-left: 4px; align-items: center; justify-content: flex-end; }
+.tl-bar-note .tl-day-name { flex: none; white-space: nowrap; font-size: 14px; }
+.tl-day-key { flex: none; }
+.tl-day-key { width: 36px; height: 36px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 10px; }
+.tl-bar-note .nt-kind-note { display: none; }
+
+/* ── 顶条：窄屏放不下整条路径，只留当前这一页（上级在「更多」里） ── */
+.nt-root[data-compact="1"] .nt-topbar .nt-crumb-wrap { display: none; }
+.nt-root[data-compact="1"] .nt-topbar .nt-crumbs { flex: 1 1 auto; min-width: 0; }
+.nt-root[data-compact="1"] .nt-topbar .nt-crumb[data-current="1"] { min-width: 0; flex: 0 1 auto; max-width: 100%; padding-left: 4px; padding-right: 4px; }
+/* 「几个领域 · 几个锚点」这类小字：窄屏上放不下，不出 */
+.nt-root[data-compact="1"] .nt-topbar .nt-bar-note { display: none; }
+/* 顶条上的动作键（树状锚点域的「新建领域」等，DomainView 的 inBar）：电脑端是 26px 高的小键；
+   手机样式里 .nt-foot-key 是 40px 的大键，盖过了它，在 44px 的顶条上撑满、像一整块蓝。改回顶条里的小键：30px 高、浅底蓝字 */
+.nt-root[data-compact="1"] .nt-topbar .nt-bar-key {
+  flex: none; height: 30px; padding: 0 10px; gap: 4px;
+  font-size: 13px; border-radius: 8px; white-space: nowrap;
+}
+/* 保存状态只留一个点 */
+.nt-root[data-compact="1"] .nt-save { font-size: 0; gap: 0; padding: 0 8px; min-width: 24px; justify-content: center; }
+.nt-root[data-compact="1"] .nt-icon-key { width: 40px; height: 40px; }
+
+/* ── 键盘上面那一条（BlockNote 手机工具条 + touch-edit-tools.tsx）：横着划 ── */
+.bn-mobile-formatting-toolbar .bn-toolbar {
+  max-width: 100vw; overflow-x: auto; flex-wrap: nowrap; justify-content: flex-start;
+  border-radius: 0 !important; scrollbar-width: none;
+}
+.bn-mobile-formatting-toolbar .bn-toolbar::-webkit-scrollbar { display: none; }
+.bn-mobile-formatting-toolbar .bn-toolbar > * { flex-shrink: 0; }
+/* 斜杠菜单、@ 菜单、【【 锚点菜单：电脑上贴着光标出，手机上光标底下就是键盘，菜单会压住那一条或被键盘挡住。
+   一律贴在那一条上面、整宽（--bn-vv-* 是 BlockNote 量出来的可见区域，键盘弹起时可见区域变矮） */
+.bn-container div:has(> .bn-suggestion-menu) {
+  position: fixed !important; left: 8px !important; right: 8px !important; bottom: auto !important;
+  top: calc(var(--bn-vv-top, 0px) + var(--bn-vv-height, 100vh) - 62px) !important;
+  transform: translateY(-100%) !important;
+  max-height: min(42vh, 300px) !important;
+}
+.bn-container div:has(> .bn-suggestion-menu) > .bn-suggestion-menu { width: 100% !important; max-width: none !important; max-height: inherit; overflow-y: auto; }
+/* 菜单项右边的快捷键（⌘-ALT-1 这种）不出 */
+.bn-mt-suggestion-menu-item-section[data-position="right"] { display: none !important; }
+/* 块左边的 ＋ ⋮⋮：窄屏上落在屏幕外，⋮⋮ 拖不了；这些事在键盘上面那一条和「更多」里 */
+.nt-editor .bn-side-menu { display: none !important; }
+
+/* ── 长按一个键看说明（shims/Tooltip.tsx 的 TipLayer） ── */
+.nm-tip {
+  position: fixed; left: 50%; bottom: calc(28px + env(safe-area-inset-bottom)); z-index: 99999;
+  max-width: calc(100vw - 48px); transform: translateX(-50%);
+  padding: 9px 16px; border-radius: 18px;
+  font-size: 13.5px; line-height: 1.5; text-align: center;
+  pointer-events: none;
+  animation: nm-fade-in 0.15s ease-out;
+}
+
+/* ── 小字、小键：放到手指点得到 ── */
+.nt-mini-key { min-height: 34px; }
+.nt-ghost-key { min-height: 36px; }
+.nt-peek-key, .nt-topic-key, .nt-side-x, .nt-mute-key, .nt-unlink-key { min-width: 32px; min-height: 32px; }
+/* 「提到」里屏蔽的键、引用右上角取消关联的 ×：电脑上停上去才出、浮在字上面；手机上常显，给字让出右边那一截，不压字 */
+.nt-unlink-row > .nt-sentence-ref, .nt-unlink-row > .nt-refs-item, .nt-mention-row { padding-right: 40px; }
+.nt-bl-group > :first-child { padding-right: 38px; }
+.nt-mute-key { background: transparent; }
+
+/* 锚点浮窗（贴底的面板）：电脑端是半透明加模糊，白底上透出后面的正文，改成实心 */
+html.nm-narrow .nt-float.nt-peek { backdrop-filter: none; height: min(78vh, 620px); }
+/* 锚点句块：窄屏上类别和句子占第一行，后面那几颗小键（配图、第几版、产生）挪到第二行靠右，句子不被挤成一列字 */
+html.nm-narrow .nt-sentence-body { flex: 1 1 calc(100% - 110px); }
+html.nm-narrow .nt-sentence-pic { margin-left: auto; }
+
+/* 想法卡片右上角的删除、回收站每一行的恢复 / 彻底删除：手指点的键，至少 36px */
+.nt-card .nt-card-remove, .nt-trash-row .nt-row-key { width: 36px !important; height: 36px !important; }

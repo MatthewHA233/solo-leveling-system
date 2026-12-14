@@ -12,11 +12,13 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { fetchAnchorTimeline, type AnchorEvent } from '../../lib/notes-api'
 import { publishDayMarks, requestSelectedDay, useSelectedDay, type DayMark } from '../../lib/selected-day'
 import DayGrowth from './DayGrowth'
 import type { PageIndex } from './note-model'
 import { NOTES_INDEX_CHANGED_EVENT } from './notes-store'
+import { TOUCH_NOTES } from './touch-notes'
 
 /** 锚点回溯那一页的选中值 */
 export const TIMELINE_VIEW = '@anchor-timeline'
@@ -36,6 +38,19 @@ function dayLabel(day: string): string {
   const gap = Math.round((today.getTime() - d.getTime()) / 86_400_000)
   const base = `${d.getMonth() + 1} 月 ${d.getDate()} 日 周${WEEKDAYS[d.getDay()]}`
   return gap === 0 ? `今天 · ${base}` : gap === 1 ? `昨天 · ${base}` : d.getFullYear() === today.getFullYear() ? base : `${d.getFullYear()} 年 ${base}`
+}
+
+/** 手机顶条上放不下整句：今天 / 昨天 / 12/9 周三 */
+function shortDayLabel(day: string): string {
+  const d = new Date(`${day}T00:00:00`)
+  if (Number.isNaN(d.getTime())) return day
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  const gap = Math.round((today.getTime() - d.getTime()) / 86_400_000)
+  if (gap === 0) return '今天'
+  if (gap === 1) return '昨天'
+  const base = `${d.getMonth() + 1}/${d.getDate()} 周${WEEKDAYS[d.getDay()]}`
+  return d.getFullYear() === today.getFullYear() ? base : `${d.getFullYear()}/${base}`
 }
 
 export default function AnchorTimelineView({ index, topbarHost, active }: {
@@ -138,7 +153,16 @@ export default function AnchorTimelineView({ index, topbarHost, active }: {
     <div className="nt-library">
       {topbarHost && createPortal(
         <div className="tl-bar-note">
-          <span className="tl-day-name">{dayLabel(dayKey)}</span>
+          {/* 手机里没有顶栏的日历：换一天用这两颗键，跳到前 / 后最近有动静的那一天 */}
+          {TOUCH_NOTES && (
+            <button type="button" className="nt-ghost-key tl-day-key" aria-label="前一天" disabled={!olderDay}
+              onClick={() => go(olderDay, 'last')}><ChevronLeft size={16} /></button>
+          )}
+          <span className="tl-day-name">{TOUCH_NOTES ? shortDayLabel(dayKey) : dayLabel(dayKey)}</span>
+          {TOUCH_NOTES && (
+            <button type="button" className="nt-ghost-key tl-day-key" aria-label="后一天" disabled={!newerDay}
+              onClick={() => go(newerDay, 'first')}><ChevronRight size={16} /></button>
+          )}
           {day && (
             <span className="nt-kind-note">
               {[asked > 0 ? `问了 ${asked} 个` : '', wrote > 0 ? `写了 ${wrote} 句` : '', revised > 0 ? `改了 ${revised} 次` : ''].filter(Boolean).join(' · ')}

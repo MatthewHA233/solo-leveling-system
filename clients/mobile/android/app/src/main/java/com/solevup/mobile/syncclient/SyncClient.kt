@@ -3,6 +3,8 @@ package com.solevup.mobile.syncclient
 import android.util.Log
 import com.solevup.mobile.solevupdb.SolevupDb
 import com.solevup.mobile.solevupdb.SyncJson
+import com.solevup.mobile.storage.ChatMedia
+import com.solevup.mobile.storage.ChatMediaStore
 import com.solevup.mobile.sync.SyncPairing
 import com.solevup.mobile.sync.SyncProtocol
 import org.json.JSONObject
@@ -234,7 +236,9 @@ object SyncClient {
     var pulled = 0
     var tried = 0
     try {
-      for (id in db.chatImageIds()) {
+      // 主人在这台设备上清理掉的不拉回来（规则见 storage/ChatMedia.kt）
+      val cleared = ChatMediaStore.cleared(db, ChatMedia.KIND_IMAGE)
+      for (id in ChatMedia.skipCleared(db.chatImageIds(), cleared)) {
         if (tried >= CHAT_IMAGE_BATCH) break
         if (!SyncProtocol.isChatImageId(id) || File(dir, "$id.jpg").exists()) continue
         val missKey = "$peerDeviceId:$id"
@@ -288,6 +292,27 @@ object SyncClient {
     }
   }
 
+  /**
+   * 点占位取回一个文件（StorageModule.fetchBack，规则见 storage/ChatMedia.kt；desktop sync_engine.rs fetch_chat_media_from_peers）。
+   * true = 拉到并存好了；false = 对端也没有；连不上、令牌失效、本机存不下抛异常
+   */
+  fun fetchOneChatFile(db: SolevupDb, peerBase: String, token: String, kind: String, key: String): Boolean {
+    val base = SyncProtocol.normalizeBase(peerBase)
+    if (kind == ChatMedia.KIND_IMAGE) {
+      if (!SyncProtocol.isChatImageId(key)) return false
+      val bytes = fetchChatImage("$base/api/sync/chat-image/$key", token) ?: return false
+      savePulledImage(db.chatImageDir, key, bytes)
+      return true
+    }
+    if (!SyncProtocol.isChatAudioPath(key) || !chatAudioInFlight.add(key)) return false
+    try {
+      val url = "$base/api/sync/chat-audio?path=${URLEncoder.encode(key, "UTF-8")}"
+      return fetchChatAudio(url, token, File(db.chatAudioDir, key)) ?: throw SyncException("录音存不下")
+    } finally {
+      chatAudioInFlight.remove(key)
+    }
+  }
+
   /** 对端刚把聊天消息直推过来：消息上挂着的录音文件马上去它那里拉。返回拉到几个 */
   fun pullChatAudioFrom(db: SolevupDb, peerBase: String, token: String, deviceId: String): Int =
     pullChatAudio(db, SyncProtocol.normalizeBase(peerBase), deviceId, token)
@@ -298,7 +323,9 @@ object SyncClient {
     var pulled = 0
     var tried = 0
     try {
-      for (path in db.chatAudioPaths()) {
+      // 主人在这台设备上清理掉的不拉回来（规则见 storage/ChatMedia.kt）
+      val cleared = ChatMediaStore.cleared(db, ChatMedia.KIND_AUDIO)
+      for (path in ChatMedia.skipCleared(db.chatAudioPaths(), cleared)) {
         if (tried >= CHAT_AUDIO_BATCH) break
         // 形状不对的不问也不写；已经在本机的跳过
         if (!SyncProtocol.isChatAudioPath(path)) continue

@@ -1,19 +1,17 @@
 // ══════════════════════════════════════════════
-// 不开编辑器改一条批注（Fairy 改批注的话、以后手机上删批注）：经局域网读出它所在那一页的正文，改完整页存回电脑。
+// 不开编辑器改一条批注（Fairy 改批注的话、以后手机上删批注）：读出它所在那一页的正文，改完整页存回手机上的笔记库。
 //   照桌面端 components/notes/thought-remove.ts，块和行内件的处理逐条一致：
 //   删掉 = 去掉三样东西：
 //   · 批注的小图标（intent 行内件，props.id = 批注 id，没有 anchorId 的那种）
 //   · 批注的话（带 thought 样式、值是这个 id 的字）
 //   · 它涂过的原文上的底色（thoughtHl… 样式、值是这个 id；原文的字留着）
 //   换话 = 第一段带 thought 样式的字换成新的话，后面几段去掉；还没写话的批注，新的话接在小图标后面。
-//   和桌面端的不同：桌面端存之前先让开着这一页的编辑器把没存的改动存掉、存完让它重读；
-//   手机这边够不着电脑上的编辑器，存完只让手机上的镜像拉一轮（syncNotes）。电脑上正开着这一页时，
-//   之后再保存会盖掉这次的改动（和手机改笔记是同一个已知限制，见 lib/notes/notes-sync.ts 文件头）。
+//   和桌面端的不同：读写的是手机上的笔记库（lib/notes/notes-local-api.ts），存的时候带上读到的那份正文当基线，
+//   读完以后库又变了只合这几处（notes-db.ts editPage）；存完库会通知开着这一页的笔记网页存掉手里的、再重读，
+//   notes-sync.ts 在后台推给电脑。
 // ══════════════════════════════════════════════
 
-import { fetchNotePage, updateNotePage } from '../../lib/notes-api'
-import { syncNotes } from '../../lib/notes/notes-sync'
-import { blocksToText } from './note-model'
+import { fetchNotePage, updateNotePage } from '../../lib/notes/notes-local-api'
 
 /** 桌面端 editor/thought-marks.ts 的 THOUGHT_STYLE / THOUGHT_HL_STYLES */
 const THOUGHT_STYLE = 'thought'
@@ -143,10 +141,8 @@ function mapBlocks(blocks: readonly unknown[], edit: InlineEdit): { blocks: unkn
   return { blocks: out, hit }
 }
 
-async function savePage(pageId: string, blocks: unknown[]): Promise<void> {
-  // blocksToText 只读块的字，类型宽一点没关系
-  await updateNotePage(pageId, { content: blocks, contentText: blocksToText(blocks as Parameters<typeof blocksToText>[0]) })
-  void syncNotes()
+async function savePage(pageId: string, blocks: unknown[], base: readonly unknown[]): Promise<void> {
+  await updateNotePage(pageId, { content: blocks }, base)
 }
 
 /** 删掉 pageId 这一页上 id 这条批注。那一页上找不到它就报错（可能已经在电脑上删过了） */
@@ -154,7 +150,7 @@ export async function removeThoughtFromPage(pageId: string, id: string): Promise
   const page = await fetchNotePage(pageId)
   const { blocks, hit } = mapBlocks(page.content as unknown[], (items) => scrubInline(items, id))
   if (!hit) throw new Error('那一页上找不到这条批注了')
-  await savePage(pageId, blocks)
+  await savePage(page.id, blocks, page.content)
 }
 
 /** 把 pageId 这一页上 id 这条批注的话换成 text（涂过的原文不动） */
@@ -166,5 +162,5 @@ export async function rewriteThoughtOnPage(pageId: string, id: string, text: str
   let { blocks } = mapBlocks(page.content as unknown[], (items) => replaceWords(items, id, words, state))
   if (!state.done) blocks = mapBlocks(blocks, (items) => appendAfterChip(items, id, words, state)).blocks
   if (!state.done) throw new Error('那一页上找不到这条批注了')
-  await savePage(pageId, blocks)
+  await savePage(page.id, blocks, page.content)
 }

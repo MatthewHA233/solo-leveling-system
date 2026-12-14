@@ -36,6 +36,7 @@ import { taskNoticeLabel, taskNoticeRow, toolTraceRow } from './chat-history'
 import { drainQueue, enqueuePrompt, subscribeQueue, takeNextBatch, taskNoticeForModel, type QueuedMessage } from './message-queue'
 import { startToolCall } from './tool-call-view'
 import { withImageMarker } from './chat-images'
+import { planRetry } from './chat-retry'
 import type { ChatMessage } from '../../types'
 import type { ChatCore } from './chat-core'
 import type { PromptFlow } from './chat-prompt'
@@ -67,6 +68,8 @@ export interface TurnSource {
   readonly preShown?: boolean
   /** 这一轮由后台通知发起 */
   readonly notices?: readonly QueuedMessage[]
+  /** 重试上一轮没答上的（chat-retry.ts）：不加新的话，接着历史重跑 */
+  readonly retry?: boolean
 }
 
 export type HandleSend = (
@@ -119,9 +122,12 @@ export function createQueueFlow(core: ChatCore, sessions: SessionFlow, handleSen
 
 export function createSendFlow(core: ChatCore, sessions: SessionFlow, prompt: PromptFlow): HandleSend {
   return async function handleSend(text, fromVoice = false, images = [], userTimestamp, turn = {}) {
-    if (!text.trim() && images.length === 0) return
-    // 主人刚打的字：要显示气泡、落库、计进标题。排过队的话已经做过了；通知不是主人说的
-    const typed = !fromVoice && !turn.preShown && !turn.notices
+    // 重试：主人那句早就在历史和库里了，这里拿到这一轮怎么接着跑；已经答上了就不跑
+    const retryPlan = turn.retry ? planRetry(core.conversation) : null
+    if (turn.retry && !retryPlan) return
+    if (!retryPlan && !text.trim() && images.length === 0) return
+    // 主人刚打的字：要显示气泡、落库、计进标题。排过队的话已经做过了；通知不是主人说的；重试的那句也早存过了
+    const typed = !fromVoice && !turn.preShown && !turn.notices && !retryPlan
     // 主人这句的时间：气泡、落库的那行、发给模型的那条用同一个
     const sentAt = userTimestamp ?? new Date().toISOString()
 
@@ -183,8 +189,9 @@ export function createSendFlow(core: ChatCore, sessions: SessionFlow, prompt: Pr
     let earlierSegmentId: string | null = null
     const lastSegmentId = () => (core.messages.some((m) => m.id === agentMsgId) ? agentMsgId : earlierSegmentId ?? agentMsgId)
     let agentTimestamp = ''
-    const imageBlocks = images.map((i) => i.block)
-    const userMsg = createUserMessage(text, { images: imageBlocks, timestamp: sentAt })
+    const imageBlocks = retryPlan ? retryPlan.images : images.map((i) => i.block)
+    // 重试时就是历史里那一句（去掉了当时的实时背景），下面换上这一刻的再发
+    const userMsg = retryPlan ? retryPlan.human : createUserMessage(text, { images: imageBlocks, timestamp: sentAt })
     const capturedSnapshots: ApiRequestSnapshot[] = []
     let capturedUsage: ModelCallLog | null = null
     let capturedReasoning = ''   // 思考模型的推演流（随消息一起持久化，回看用）
@@ -239,7 +246,7 @@ export function createSendFlow(core: ChatCore, sessions: SessionFlow, prompt: Pr
         ? { ...userMsg, turnReminder }
         : {
             ...userMsg,
-            message: { ...userMsg.message, content: userContentWithImages(withSystemReminder(text, dynamicContext), imageBlocks) },
+            message: { ...userMsg.message, content: userContentWithImages(withSystemReminder(retryPlan ? retryPlan.text : text, dynamicContext), imageBlocks) },
           }
 
       // 压缩用的参数：门槛按这个模型算；写摘要和这轮聊天同一个模型、系统提示词、工具定义（好吃缓存）
@@ -260,12 +267,16 @@ export function createSendFlow(core: ChatCore, sessions: SessionFlow, prompt: Pr
         },
         agentCallUser: config.agentCallUser,
       }
-      // 整段已经超过硬上限就先压完再发；后台摘要还在写就等它几秒（切走了就不动别的会话的历史）
-      if (sessions.follow(turnSid) === core.sessionId) await core.compactor?.beforeSend(compactCtx, apiUserMsg)
+      // 整段已经超过硬上限就先压完再发；后台摘要还在写就等它几秒（切走了就不动别的会话的历史）。
+      // 重试接的是已经在历史里的那一轮，不在这时候压
+      if (!retryPlan && sessions.follow(turnSid) === core.sessionId) await core.compactor?.beforeSend(compactCtx, apiUserMsg)
 
       // 被打断的旧轮可能比新轮晚走到这里（取数慢、新轮等超时先走了）：不能把归属改回去，否则新轮的历史写不进来
       core.conversationOwner = Math.max(core.conversationOwner, turnId)
-      const sentHistory = [...core.conversation, apiUserMsg]
+      // 这一次新跑出来的从 sentHistory 末尾开始：工具记录、回复只取这之后的（重试时前面那段工具调用早存过了）
+      const sentHistory = retryPlan
+        ? [...retryPlan.head, apiUserMsg, ...retryPlan.tail]
+        : [...core.conversation, apiUserMsg]
       const newHistory = await runQueryLoop({
         messages: sentHistory,
         systemPrompt: chatSystemPrompt,
@@ -384,7 +395,8 @@ export function createSendFlow(core: ChatCore, sessions: SessionFlow, prompt: Pr
       const replyText = lastReplyText(newHistory.slice(sentHistory.length))
 
       // ── 想法沉淀（后台，不阻塞回复）──
-      if (text.trim() && !turn.notices) void runThoughtDistill(core, text.trim())
+      // 重试的那句第一次发的时候已经沉淀过了
+      if (text.trim() && !turn.notices && !retryPlan) void runThoughtDistill(core, text.trim())
 
       // ── 回复落库（只存最终 assistant）；音频到手后按同一个 id 补 audioPath ──
       if (replyText.trim()) {

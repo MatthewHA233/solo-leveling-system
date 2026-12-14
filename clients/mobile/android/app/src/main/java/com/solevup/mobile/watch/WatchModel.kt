@@ -4,10 +4,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 // ══════════════════════════════════════════════
-// 手机执行监督规则 · 从电脑拉来的那一份（协议 + 章程、监督规则、预设）
-//   数据只在电脑上（桌面端 watch_rules.rs、protocol_charter.rs），手机原样存一份 JSON（WatchFetcher 拉、
-//   WatchEnforcer 存在 filesDir/watch/snapshot.json），这里只负责把桌面端接口的 JSON 读成结构。
-//   字段名照桌面端接口（snake_case）：GET /api/protocols、/api/protocols/{id}/charter、/api/watch-rules、/api/watch-presets。
+// 手机执行监督规则 · 执行用的那一份（协议 + 章程、监督规则、预设）
+//   数据在手机本机的协议志里（solevupdb/ProtocolStore.kt，和电脑互相同步），WatchFetcher 读成一份 JSON，
+//   WatchEnforcer 存在 filesDir/watch/snapshot.json 当缓存，这里只负责把它读成结构。
+//   字段名照接口的形状（snake_case，手机和电脑一样）：/api/protocols、/api/protocols/{id}/charter、/api/watch-rules、/api/watch-presets。
 // ══════════════════════════════════════════════
 
 /** 一项的限制（桌面端 EntryLimits）；全空 = 黑名单里就是禁止、白名单里就是随便用 */
@@ -102,7 +102,7 @@ data class WatchSnapshot(
   val presets: Map<String, WatchPreset>,
 ) {
   companion object {
-    /** 存盘的格式：{ fetched_at, protocols: [{ id, name, view }], rules: [...], presets: [...] }，后三样是桌面端接口原样的 JSON */
+    /** 存盘的格式：{ fetched_at, protocols: [{ id, name, view }], rules: [...], presets: [...] }，后三样是接口原样的 JSON（ProtocolStore 回的，形状同桌面端） */
     fun parse(json: JSONObject): WatchSnapshot {
       val protocols = json.optJSONArray("protocols").objects().map { p ->
         parseProtocol(p.optString("id"), p.optString("name"), p.optJSONObject("view") ?: JSONObject())

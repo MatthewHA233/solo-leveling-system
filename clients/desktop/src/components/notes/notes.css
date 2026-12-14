@@ -2086,3 +2086,62 @@ body.dm-dragging, body.dm-dragging * { cursor: grabbing !important; user-select:
   box-shadow: 0 0 0 1px #080807, inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 .nt-pick-note { padding: 2px 6px 4px; font-size: 11px; color: var(--ti-text-faint); line-height: 1.5; }
+
+/* ── 同步冲突（ConflictsView.tsx）── */
+.nt-row-count {
+  flex-shrink: 0; min-width: 16px; height: 16px; padding: 0 5px; margin-right: 4px; border-radius: 8px;
+  font-size: 10.5px; font-weight: 700; line-height: 16px; text-align: center; font-variant-numeric: tabular-nums;
+  color: var(--ti-text); background: rgba(255, 255, 255, 0.1);
+}
+.nt-cf { flex: 1; min-height: 0; height: 100%; overflow-y: auto; }
+.nt-cf-body { max-width: 860px; margin-inline: auto; padding: 22px 40px 30vh; }
+.nt-cf-section { margin-bottom: 26px; }
+.nt-cf-section-head {
+  display: flex; align-items: center; gap: 6px; margin: 0 0 8px; padding: 0;
+  border: none; background: none; font-family: inherit;
+  font-size: 12px; font-weight: 700; letter-spacing: 0.06em; color: var(--ti-text-muted);
+}
+.nt-cf-section-head > span { font-weight: 600; color: var(--ti-text-faint); font-variant-numeric: tabular-nums; }
+.nt-cf-section-head > em { margin-left: 6px; font-style: normal; font-weight: 400; letter-spacing: 0; color: var(--ti-text-faint); }
+.nt-cf-done-head { cursor: pointer; }
+.nt-cf-item { border-top: 1px solid rgba(255, 255, 255, 0.07); }
+.nt-cf-item:last-child { border-bottom: 1px solid rgba(255, 255, 255, 0.07); }
+.nt-cf-row {
+  display: flex; align-items: flex-start; gap: 8px; width: 100%; padding: 10px 2px;
+  border: none; background: none; text-align: left; cursor: pointer; font-family: inherit; color: inherit;
+}
+.nt-cf-row:hover { background: rgba(255, 255, 255, 0.03); }
+.nt-cf-caret { flex-shrink: 0; padding-top: 2px; color: var(--ti-text-faint); }
+.nt-cf-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.nt-cf-title { font-size: 13.5px; font-weight: 600; color: var(--ti-text); }
+.nt-cf-summary { font-size: 12px; line-height: 1.6; color: var(--ti-text-muted); }
+.nt-cf-time { flex-shrink: 0; font-size: 11.5px; color: var(--ti-text-faint); font-variant-numeric: tabular-nums; }
+.nt-cf-detail { padding: 2px 2px 10px 23px; }
+.nt-cf-spot { margin-bottom: 14px; }
+.nt-cf-spot-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; font-size: 12px; color: var(--ti-text-dim); }
+.nt-cf-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.nt-cf-side { min-width: 0; padding: 8px 10px; border-radius: 6px; background: var(--ti-well); border: 1px solid rgba(255, 255, 255, 0.06); }
+.nt-cf-side[data-won="1"] { border-color: rgba(140, 200, 150, 0.45); }
+.nt-cf-side-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; font-size: 11.5px; color: var(--ti-text-faint); }
+.nt-cf-badge { padding: 0 6px; border-radius: 4px; font-size: 10.5px; color: #9FD3A8; background: rgba(140, 200, 150, 0.12); }
+.nt-cf-side-text { font-size: 13px; line-height: 1.7; color: var(--ti-text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.nt-cf-none { color: var(--ti-text-faint); }
+.nt-cf-why { margin-top: 5px; font-size: 11.5px; color: var(--ti-text-faint); }
+.nt-cf-note { margin-bottom: 8px; font-size: 12px; line-height: 1.7; color: var(--ti-text-muted); }
+.nt-cf-lines {
+  max-height: 320px; overflow: auto; margin: 0; padding: 8px 10px; border-radius: 6px;
+  background: var(--ti-well); font-family: inherit; font-size: 12.5px; line-height: 1.7; color: var(--ti-text);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.nt-cf-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 2px 12px 23px; }
+.nt-cf-link {
+  display: inline-flex; align-items: center; gap: 2px; padding: 0; border: none; background: none; cursor: pointer;
+  font-family: inherit; font-size: 11.5px; color: var(--ti-text-faint);
+}
+.nt-cf-link:hover { color: var(--ti-text); }
+.nt-cf-error { padding: 0 2px 10px 23px; font-size: 12px; color: #F2958A; }
+@media (max-width: 640px) {
+  .nt-cf-body { padding: 14px 14px 30vh; }
+  .nt-cf-pair { grid-template-columns: 1fr; }
+  .nt-cf-detail, .nt-cf-actions, .nt-cf-error { padding-left: 2px; }
+}

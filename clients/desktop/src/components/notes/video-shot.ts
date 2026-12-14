@@ -6,9 +6,9 @@
 
 import { invoke } from '@tauri-apps/api/core'
 import { fetchContextFeed } from '../../lib/local-api'
-import { fetchContextPages, fetchNotePage, updateNotePage, uploadNoteAsset } from '../../lib/notes-api'
-import { blocksToText } from './note-model'
-import { announcePageReplaced, flushOpenPage } from './notes-store'
+import { fetchContextPages, fetchNotePage, uploadNoteAsset } from '../../lib/notes-api'
+import { flushOpenPage } from './notes-store'
+import { baseOf, saveEdited } from './page-sync'
 
 interface Block {
   readonly id?: string
@@ -89,7 +89,6 @@ export async function shootIntoContextPage(opts: {
   }
   const at = shotInsertIndex(blocks, opts.sec)
   const content = [...blocks.slice(0, at), block, ...blocks.slice(at)]
-  await updateNotePage(pageId, { content, contentText: blocksToText(content) })
-  announcePageReplaced(pageId)
+  await saveEdited(pageId, baseOf(page), content)
   return { pageId, blockId: block.id as string, stamp }
 }

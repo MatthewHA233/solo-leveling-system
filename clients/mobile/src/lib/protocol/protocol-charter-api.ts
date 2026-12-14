@@ -2,7 +2,8 @@
 // 协议志 · 协议的章程：API 客户端 + 共用的文字规则（对应 desktop lib/protocol-charter-api.ts，后端 src-tauri/src/protocol_charter.rs）
 //   章程 = 来路（关联的锚点句）+ 条文 + 期限 + 循环。设计见 docs/协议志梳理/05。
 //   协议页和 Fairy 的协议背景（lib/agent/chat-prompt.ts）共用这一份。
-//   差异：经局域网调电脑（protocol-call.ts）；事件走 DeviceEventEmitter；文字规则和桌面端一致。
+//   差异：读写手机本机的协议志（protocol-call.ts → 原生 solevupdb/ProtocolStore.kt，跟着局域网同步和电脑互推；
+//   磨合期的把关照搬了 charter_save）；事件走 DeviceEventEmitter；文字规则和桌面端一致。
 // ══════════════════════════════════════════════
 
 import { DeviceEventEmitter } from 'react-native'

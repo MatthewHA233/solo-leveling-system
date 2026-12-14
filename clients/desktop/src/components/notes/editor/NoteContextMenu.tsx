@@ -6,7 +6,7 @@
 // ══════════════════════════════════════════════
 
 import { useContext, useMemo, useState } from 'react'
-import { ArrowLeft, ClipboardPaste, Copy, CopyPlus, CornerDownRight, MessageSquareQuote, Repeat2, Scissors, Spline, Trash2 } from 'lucide-react'
+import { ArrowLeft, ClipboardPaste, Copy, CopyPlus, CornerDownRight, MessageSquareQuote, PaintBucket, Palette, Repeat2, Scissors, Spline, Trash2 } from 'lucide-react'
 import PopMenu, { type PopMenuEntry } from '../PopMenu'
 import { insertAnchorIntentAndPick } from './anchor-intent'
 import { AnchorMark } from './anchor-mark'
@@ -14,6 +14,13 @@ import { blockLabel, convertBlock, isConvertible, isCurrent, TURN_INTO, type Any
 import { NoteBlockActionsContext } from './block-actions'
 import type { NoteEditorInstance } from './note-schema'
 import { insertThought } from './thought-marks'
+import { keyHint, TOUCH_NOTES } from '../touch-notes'
+
+/** 块的颜色（BlockNote 自带的那一套名字）。电脑上在块左边 ⋮⋮ 的菜单里改，手机上没有 ⋮⋮，放在这个菜单的「颜色…」里 */
+const BLOCK_COLORS: readonly (readonly [string, string])[] = [
+  ['default', '默认'], ['gray', '灰'], ['brown', '棕'], ['red', '红'], ['orange', '橙'],
+  ['yellow', '黄'], ['green', '绿'], ['blue', '蓝'], ['purple', '紫'], ['pink', '粉'],
+]
 
 /** 剪贴板里有图（截图、浏览器里复制的图）：存成附件放一个图片块，光标在空行上就把空行换成图；没有图给 false。
  *  Ctrl+V 不走这里，BlockNote 自己接住剪贴板里的图（编辑器的 uploadFile） */
@@ -52,7 +59,7 @@ export function NoteContextMenu({ editor, at, onMakeAnchor, onError, onClose }: 
   readonly onClose: () => void
 }) {
   const actions = useContext(NoteBlockActionsContext)
-  const [page, setPage] = useState<'main' | 'turn'>('main')
+  const [page, setPage] = useState<'main' | 'turn' | 'color'>('main')
   const anchor = useMemo(() => new DOMRect(at.x, at.y, 0, 0), [at.x, at.y])
 
   const view = editor.prosemirrorView
@@ -70,7 +77,7 @@ export function NoteContextMenu({ editor, at, onMakeAnchor, onError, onClose }: 
       const text = await navigator.clipboard.readText()
       if (text) editor.prosemirrorView?.pasteText(text)
     } catch (e) {
-      onError(e instanceof Error && e.message.startsWith('图片') ? e.message : '读不到剪贴板。用 Ctrl+V 粘贴')
+      onError(e instanceof Error && e.message.startsWith('图片') ? e.message : keyHint('读不到剪贴板。用 Ctrl+V 粘贴', '读不到剪贴板。长按正文粘贴'))
     } finally {
       editor.focus()
     }
@@ -79,6 +86,30 @@ export function NoteContextMenu({ editor, at, onMakeAnchor, onError, onClose }: 
   const exec = (command: 'cut' | 'copy') => {
     editor.focus()
     document.execCommand(command)
+  }
+
+  if (page === 'color') {
+    // 手机才有这一层（见 BLOCK_COLORS）：文字色、底色各一组，作用在光标所在的块或选中的几块上
+    const colorItems = (prop: 'textColor' | 'backgroundColor', head: string, icon: typeof Palette): PopMenuEntry[] =>
+      BLOCK_COLORS.map(([value, name]) => ({
+        key: `${prop}-${value}`,
+        label: `${head} · ${name}`,
+        icon,
+        checked: targets.length === 1 && (targets[0].props as Record<string, unknown>)[prop] === value ? true : undefined,
+        onSelect: () => {
+          targets.forEach((b) => {
+            if (prop in (b.props as Record<string, unknown>)) editor.updateBlock(b, { props: { [prop]: value } } as never)
+          })
+        },
+      }))
+    const items: PopMenuEntry[] = [
+      { key: 'back', label: '返回', icon: ArrowLeft, keepOpen: true, onSelect: () => setPage('main') },
+      'sep',
+      ...colorItems('textColor', '文字', Palette),
+      'sep',
+      ...colorItems('backgroundColor', '底色', PaintBucket),
+    ]
+    return <PopMenu anchor={anchor} placement="bottom-start" items={items} onClose={onClose} />
   }
 
   if (page === 'turn') {
@@ -137,6 +168,9 @@ export function NoteContextMenu({ editor, at, onMakeAnchor, onError, onClose }: 
     ] satisfies PopMenuEntry[] : []),
     ...(actions ? [
       { key: 'move', label: '移动到…', icon: CornerDownRight, onSelect: () => actions.openMoveTo(targets.map((b) => b.id)) },
+    ] satisfies PopMenuEntry[] : []),
+    ...(TOUCH_NOTES && targets.some((b) => 'textColor' in (b.props as Record<string, unknown>) || 'backgroundColor' in (b.props as Record<string, unknown>)) ? [
+      { key: 'color', label: '颜色…', icon: Palette, keepOpen: true, onSelect: () => setPage('color') },
     ] satisfies PopMenuEntry[] : []),
   ]
   return <PopMenu anchor={anchor} placement="bottom-start" items={items} onClose={onClose} />

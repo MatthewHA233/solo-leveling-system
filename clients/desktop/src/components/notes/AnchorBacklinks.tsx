@@ -10,6 +10,7 @@ import PageIcon from './PageIcon'
 import { fetchAnchorBacklinks, type AnchorSentence, type Backlink } from '../../lib/notes-api'
 import { formatNoteTime, pageTitle, clipAround } from './note-model'
 import { NOTES_INDEX_CHANGED_EVENT, openNotePage, useNotePagesMap } from './notes-store'
+import { keyHint } from './touch-notes'
 
 /** 不在批注里的引用，那一块的文字最多显示多少字 */
 const BLOCK_TEXT_MAX = 220
@@ -95,7 +96,7 @@ export default function AnchorBacklinks({ anchorId, refreshKey, sentences }: {
       </div>
       {error && <div className="nt-float-error">{error}</div>}
       {links && links.length === 0 && (
-        <div className="nt-backlinks-empty">还没有地方用到这个锚点。在别的页面里选中这个词按 Ctrl+Shift+R，或者从下面的「提到」里引过来。</div>
+        <div className="nt-backlinks-empty">还没有地方用到这个锚点。在别的页面里选中这个词{keyHint('按 Ctrl+Shift+R', '设成锚点')}，或者从下面的「提到」里引过来。</div>
       )}
       {links && loose.length === 0 && pinned > 0 && (
         <div className="nt-backlinks-empty">{pinned} 处引用都点到了具体的一句，排在各自那一句的下面。</div>

@@ -158,6 +158,7 @@ class SyncServerModule(private val reactContext: ReactApplicationContext) :
         putInt("plannedBlocks", result.plannedBlocks)
         putInt("planIslands", result.planIslands)
         putInt("planIslandChecks", result.planIslandChecks)
+        putInt("protocolJournal", result.protocolJournal)
         putInt("modelApiKeys", result.modelApiKeys)
         putInt("modelCallLog", result.modelCallLog)
         putInt("modelFreeQuota", result.modelFreeQuota)
@@ -170,6 +171,13 @@ class SyncServerModule(private val reactContext: ReactApplicationContext) :
         putInt("chatAudio", result.chatAudio)
         putInt("skipped", result.skipped)
       })
+    })
+  }
+
+  /** 电脑上笔记改了：JS 侧 DeviceEventEmitter.addListener('NotesChangedFromDesktop', ({ pageIds }) => …)，空数组 = 不知道哪几页 */
+  override fun onNotesChanged(pageIds: List<String>) {
+    emit("NotesChangedFromDesktop", Arguments.createMap().apply {
+      putArray("pageIds", Arguments.createArray().apply { for (id in pageIds) pushString(id) })
     })
   }
 

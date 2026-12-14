@@ -3,9 +3,9 @@
 //   标完它就从「提到」变成了「引用」，锚点句后面的引用数跟着加一。
 //   和 anchor-outline.ts 一样不开编辑器：读出整页正文、动那一块、整页存回去。
 
-import { fetchNotePage, updateNotePage } from '../../lib/notes-api'
-import { blocksToText } from './note-model'
-import { announceIndexChanged, announcePageReplaced, flushOpenPage } from './notes-store'
+import { fetchNotePage } from '../../lib/notes-api'
+import { announceIndexChanged, flushOpenPage } from './notes-store'
+import { baseOf, saveEdited } from './page-sync'
 
 interface Block {
   id?: string
@@ -167,8 +167,8 @@ export async function citeMentions(pageId: string, marks: readonly CiteMark[]): 
     }
   }
   if (outcomes.some((o) => o.error === null)) {
-    await updateNotePage(pageId, { content: blocks, contentText: blocksToText(blocks) })
-    announcePageReplaced(pageId)
+    // 带着读到的那一版存（期间别处改过就合并，page-sync.ts）
+    await saveEdited(pageId, baseOf(page), blocks)
     announceIndexChanged()
   }
   return outcomes
@@ -214,7 +214,6 @@ export async function unciteMention(
   })
   if (!next.hit) throw new Error('原文里的这一块已经不在了')
   if (touched === 0) throw new Error('这一块里没找到这处引用（可能已经取消过了）')
-  await updateNotePage(pageId, { content: next.blocks, contentText: blocksToText(next.blocks) })
-  announcePageReplaced(pageId)
+  await saveEdited(pageId, baseOf(page), next.blocks)
   announceIndexChanged()
 }

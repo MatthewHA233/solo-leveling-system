@@ -9,7 +9,8 @@
 //   · Fairy：文字直接落在面板上（markdown）
 //
 // 和桌面端的差异：
-//   · 桌面端靠选中文字复制；手机端长按消息弹菜单（复制 + 调试入口），由 FairyMessageList 统一处理
+//   · 桌面端靠选中文字复制，气泡下面停上去出复制 / 重新发送；手机端长按消息弹菜单（复制、重新发送、调试入口），由 FairyMessageList 统一处理
+//   · 报错那一行下面的「重试」两端一样；它旁边的复制键手机端没有（长按菜单里有）
 //   · 用量小牌桌面端紧跟在最后一句后面（CSS 把最后一段改成行内）；RN 的 Text 里嵌带弹窗的 Pressable 不可靠，放在正文下一行
 //   · fadeSlideIn 入场动画没搬：历史会话一次加载几百条时会全部闪一遍
 // ══════════════════════════════════════════════
@@ -22,12 +23,13 @@ import { compactNotice } from '../../lib/agent/chat-history'
 import ModelUsageBadge from '../models/ModelUsageBadge'
 import AudioBubble from './AudioBubble'
 import FairyMarkdown from './FairyMarkdown'
-import { IconBug, IconRadio } from './icons'
+import { IconBug, IconRadio, IconRetry } from './icons'
 import { BubbleImages } from './ImageAttachments'
 import { MetaIconBtn, MsgMeta } from './MessageMeta'
 import ReasoningBlock from './ReasoningBlock'
 import ToolCallRow, { CompactRow, ContextRow } from './ToolCallRow'
-import { TEXT_LINE_HEIGHT, TEXT_SIZE, isSystemError } from './fairy-format'
+import { TEXT_LINE_HEIGHT, TEXT_SIZE } from './fairy-format'
+import { isErrorRow } from '../../lib/agent/chat-retry'
 import type { FairyMessage, OmniDebugInfo } from './types'
 
 const LONG_PRESS_MS = 350
@@ -41,11 +43,13 @@ export interface FairyBubbleProps {
   readonly onLongPress?: (message: FairyMessage) => void
   /** 上下文整理那一行点了：跳到分界处那条压缩提示 */
   readonly onJump?: (timestamp: string) => void
+  /** 报错那一行的「重试」（只给 Fairy 最后一次回话之后的最后一个报错行） */
+  readonly onRetry?: () => void
 }
 
 // ── 系统 / 工具消息 ──
 
-export function SystemLine({ message, onLongPress, onJump }: Pick<FairyBubbleProps, 'message' | 'onLongPress' | 'onJump'>) {
+export function SystemLine({ message, onLongPress, onJump, onRetry }: Pick<FairyBubbleProps, 'message' | 'onLongPress' | 'onJump' | 'onRetry'>) {
   if (message.tool) return <ToolCallRow call={message.tool} onLongPress={onLongPress ? () => onLongPress(message) : undefined} />
   if (message.context) {
     return <ContextRow event={message.context} onJump={onJump} onLongPress={onLongPress ? () => onLongPress(message) : undefined} />
@@ -59,10 +63,16 @@ export function SystemLine({ message, onLongPress, onJump }: Pick<FairyBubblePro
       />
     )
   }
-  const isErr = isSystemError(message.content)
+  const isErr = isErrorRow(message)
   return (
     <Pressable delayLongPress={LONG_PRESS_MS} onLongPress={onLongPress ? () => onLongPress(message) : undefined}>
       <Text style={[styles.system, isErr && styles.systemError]}>{message.content}</Text>
+      {isErr && onRetry && (
+        <Pressable style={styles.retry} hitSlop={8} accessibilityRole="button" onPress={onRetry}>
+          <IconRetry size={11} color={theme.accent} />
+          <Text style={styles.retryText}>重试</Text>
+        </Pressable>
+      )}
     </Pressable>
   )
 }
@@ -149,8 +159,8 @@ export function AgentBubble({ message, agentName, onDebug, onOmniDebug, onLongPr
   )
 }
 
-function FairyBubble({ message, agentName, userCallsign, onDebug, onOmniDebug, onLongPress, onJump }: FairyBubbleProps) {
-  if (message.role === 'system') return <SystemLine message={message} onLongPress={onLongPress} onJump={onJump} />
+function FairyBubble({ message, agentName, userCallsign, onDebug, onOmniDebug, onLongPress, onJump, onRetry }: FairyBubbleProps) {
+  if (message.role === 'system') return <SystemLine message={message} onLongPress={onLongPress} onJump={onJump} onRetry={onRetry} />
   if (message.role === 'user') return <UserBubble message={message} userCallsign={userCallsign} onLongPress={onLongPress} />
   return <AgentBubble message={message} agentName={agentName} onDebug={onDebug} onOmniDebug={onOmniDebug} onLongPress={onLongPress} />
 }
@@ -164,6 +174,8 @@ const styles = StyleSheet.create({
     color: theme.inkSoft, opacity: 0.85,
   },
   systemError: { color: theme.danger, opacity: 1 },
+  retry: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 4, marginTop: 4, paddingVertical: 2 },
+  retryText: { fontFamily: fonts.mono, fontSize: 11, color: theme.accent },
   userRow: { flexDirection: 'row', justifyContent: 'flex-end' },
   queued: { opacity: 0.55 },
   userBubble: {

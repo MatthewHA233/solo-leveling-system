@@ -139,6 +139,43 @@ android {
     }
 }
 
+// ── 洪流域的笔记网页 ──
+// 洪流域是一个 WebView，打开的是电脑端笔记界面另打的入口（clients/desktop 的 npm run build:notes-web，
+// 配置在 vite.notes-mobile.config.ts）。产物放 src/main/assets/notes-web/（.gitignore 里，不进仓库）。
+// 合并 assets 之前先打一遍网页；电脑端的源码和配置没变就跳过（Gradle 按 inputs / outputs 判断）。
+// 所以 assembleRelease、release_mobile.py --build-only、run-android 都会带上最新的网页。
+// 前提：clients/desktop 装过依赖（npm ci）。
+def notesWebDesktopDir = file("../../../desktop")
+def notesWebOutDir = file("src/main/assets/notes-web")
+def buildNotesWeb = tasks.register("buildNotesWeb", Exec) {
+    group = "build"
+    description = "打包洪流域的笔记网页（电脑端笔记界面的手机入口）"
+    workingDir notesWebDesktopDir
+    inputs.dir(new File(notesWebDesktopDir, "src"))
+        .withPropertyName("desktopSrc")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.files(
+        new File(notesWebDesktopDir, "vite.notes-mobile.config.ts"),
+        new File(notesWebDesktopDir, "notes-mobile.light-theme.ts"),
+        new File(notesWebDesktopDir, "vite.config.ts"),
+        new File(notesWebDesktopDir, "package.json"),
+        new File(notesWebDesktopDir, "package-lock.json"),
+    ).withPropertyName("desktopConfig").withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.dir(notesWebOutDir)
+    def isWindows = System.getProperty("os.name").toLowerCase().contains("windows")
+    commandLine isWindows ? "npm.cmd" : "npm", "run", "build:notes-web"
+    environment "NOTES_WEB_OUT_DIR", notesWebOutDir.absolutePath
+    doFirst {
+        if (!new File(notesWebDesktopDir, "node_modules").exists()) {
+            throw new GradleException("洪流域的笔记网页要用电脑端的依赖：先在 clients/desktop 跑一次 npm ci")
+        }
+    }
+}
+// 读 src/main/assets 的任务都排在它后面：合并 assets 的，还有 release 包会跑的 lint（它也读 assets 目录）
+tasks.configureEach { t ->
+    if (t.name ==~ /merge\w*Assets/ || t.name.toLowerCase().contains("lint")) t.dependsOn(buildNotesWeb)
+}
+
 dependencies {
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")

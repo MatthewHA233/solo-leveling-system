@@ -8,6 +8,7 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
+    "build:notes-web": "vite build --config vite.notes-mobile.config.ts",
     "tauri:build": "tauri build",
     "tauri:build:win": "tauri build --runner cargo-xwin --config src-tauri/tauri.windows.conf.json",
     "tauri:build:mac": "tauri build --config src-tauri/tauri.macos.conf.json"

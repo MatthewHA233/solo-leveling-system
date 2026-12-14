@@ -27,6 +27,10 @@ export interface FairyChatPanelProps {
   readonly onSend: (text: string) => void
   /** 停掉正在进行的回复和朗读（输入坞的停止键） */
   readonly onStop?: () => void
+  /** 长按主人那句的「重新发送」 */
+  readonly onResend?: (messageId: string) => void
+  /** 报错那一行的「重试」：接着历史重跑没答上的那一轮 */
+  readonly onRetry?: () => void
   /** 呼号来自 AI 人设配置（名称 / 称呼用户为），不硬编码 */
   readonly agentName?: string
   readonly userCallsign?: string
@@ -76,6 +80,8 @@ export default function FairyChatPanel({
   isProcessing,
   onSend,
   onStop,
+  onResend,
+  onRetry,
   agentName = 'Fairy',
   userCallsign = '主人',
   gazeTarget = null,
@@ -148,6 +154,8 @@ export default function FairyChatPanel({
           gutter={gutter}
           onDebug={setActiveDebugSnaps}
           onOmniDebug={setActiveOmniDebug}
+          onResend={onResend}
+          onRetry={onRetry}
         />
       </Animated.View>
 

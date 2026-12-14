@@ -1,4 +1,6 @@
 // 领域树状图的画布：能拖着挪、滚轮滚、Ctrl + 滚轮缩放，连线画成曲线。
+//   手机里（TOUCH_NOTES）：一根手指拖着挪（从结点上起手也行，挪出几个像素才算拖，没挪就是点了一下），
+//   两根手指捏合缩放、同时跟着挪；松手照样带惯性。按住结点不动是拿起结点来拖（map-drag.ts），这里让开。
 //   树本身还是普通的排版（一根树枝 = 结点 + 右边一列下级），这里只管两件事：
 //   · 视口：整棵树放在一个带 transform 的舞台上。挪和缩放不走 React：位置记在 ref 里，
 //     每一帧直接改舞台的 transform（树再大，挪的时候也不重画任何结点）。松手带一点惯性，
@@ -6,6 +8,7 @@
 //   · 连线：排版变了才量一遍每个结点的位置，算出父 → 子的曲线交给 SVG 画
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { TOUCH_NOTES } from './touch-notes'
 
 interface StageView {
   x: number
@@ -39,6 +42,10 @@ const MIN_SPEED = 0.02
 const MIN_FLING_SPEED = 0.25
 /** 算松手速度时只看最后这么久的移动 */
 const VELOCITY_WINDOW_MS = 80
+/** 手机上：手指挪出这么远才算在拖画布（没挪出去就是点了一下） */
+const TOUCH_PAN_SLOP = 8
+/** 手机上拖过、捏过以后这么久里来的 click 吃掉（不当成点了结点） */
+const TOUCH_EAT_CLICK_MS = 350
 
 /** 缩放读数画在一小块画布上，不是文字结点：实测只要改页面上的字（哪怕就这几个数字），
  *  一帧就从 16 毫秒掉到 33～50 毫秒；在画布上画不碰页面的字，所以读数能跟着缩放实时变。 */
@@ -240,6 +247,8 @@ export function useMapStage(layoutKey: unknown, resetKey: unknown): Stage {
     const h = stage.offsetHeight
     if (w === 0 || h === 0) return null
     const k = Math.max(FIT_MIN_ZOOM, Math.min(1, (canvas.clientWidth - FIT_PADDING * 2) / w, (canvas.clientHeight - FIT_PADDING * 2) / h))
+    // 手机上整棵树放不下：上下按树的正中摆（根在左边正中），不从最上面那一枝开始看
+    if (TOUCH_NOTES && h * k > canvas.clientHeight - FIT_PADDING * 2) return { x: FIT_PADDING, y: (canvas.clientHeight - h * k) / 2, k }
     return { x: FIT_PADDING, y: Math.max(FIT_PADDING, (canvas.clientHeight - h * k) / 2), k }
   }, [])
 
@@ -296,7 +305,135 @@ export function useMapStage(layoutKey: unknown, resetKey: unknown): Stage {
     return () => canvas.removeEventListener('wheel', onWheel)
   }, [glideTo, setViewNow, stopMotion, resetKey])
 
+  /** 松手带惯性：按最后一小段的速度接着滑，慢慢停 */
+  const fling = useCallback((trail: readonly { t: number; x: number; y: number }[]) => {
+    const now = performance.now()
+    const recent = trail.filter((p) => now - p.t <= VELOCITY_WINDOW_MS)
+    const first = recent[0]
+    const last = recent[recent.length - 1]
+    if (!first || !last || last.t === first.t) return
+    let vx = (last.x - first.x) / (last.t - first.t)
+    let vy = (last.y - first.y) / (last.t - first.t)
+    if (Math.hypot(vx, vy) < MIN_FLING_SPEED) return
+    let prev = now
+    const slide = (t: number) => {
+      const dt = Math.max(0, t - prev)
+      prev = t
+      const decay = FRICTION_PER_MS ** dt
+      vx *= decay
+      vy *= decay
+      const v = view.current
+      setViewNow({ x: v.x + vx * dt, y: v.y + vy * dt, k: v.k })
+      motion.current = Math.hypot(vx, vy) > MIN_SPEED ? requestAnimationFrame(slide) : null
+    }
+    motion.current = requestAnimationFrame(slide)
+  }, [setViewNow])
+
+  // ── 手机：手指拖、捏 ──
+  //   不抓指针（抓了以后点一下的 click 会落到画布上，点不中结点），手指的事件本来就一直发给按下去的那个元素，冒泡上来在 window 上听
+  const fingers = useRef(new Map<number, { x: number; y: number }>())
+  const touchGesture = useRef<{
+    mode: 'idle' | 'pan' | 'pinch'
+    start: { px: number; py: number; x: number; y: number }
+    trail: { t: number; x: number; y: number }[]
+    pinch: { d: number; mx: number; my: number; view: StageView } | null
+    moved: boolean
+  }>({ mode: 'idle', start: { px: 0, py: 0, x: 0, y: 0 }, trail: [], pinch: null, moved: false })
+
+  const touchDetach = useRef<(() => void) | null>(null)
+  const onTouchPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const canvas = e.currentTarget
+    // 按在输入框里的（改名、写字）不管
+    if ((e.target as HTMLElement).closest('input, textarea')) return
+    stopMotion()
+    const list = fingers.current
+    // 新的一次触摸（第一根手指）：上一次没收到的抬手不算数
+    if (e.isPrimary) { touchDetach.current?.(); list.clear() }
+    const firstFinger = list.size === 0
+    list.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    const g = touchGesture.current
+    const rect = () => canvas.getBoundingClientRect()
+    const beginPan = (px: number, py: number) => {
+      g.mode = 'idle'
+      g.start = { px, py, x: view.current.x, y: view.current.y }
+      g.trail = [{ t: performance.now(), x: px, y: py }]
+      g.pinch = null
+    }
+    const beginPinch = () => {
+      const [a, b] = [...list.values()]
+      if (!a || !b) return
+      const r = rect()
+      g.mode = 'pinch'
+      g.moved = true
+      g.pinch = { d: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), mx: (a.x + b.x) / 2 - r.left, my: (a.y + b.y) / 2 - r.top, view: { ...view.current } }
+    }
+    if (list.size >= 2) { beginPinch(); return }
+    if (!firstFinger) return
+    g.moved = false
+    beginPan(e.clientX, e.clientY)
+
+    const onMove = (ev: PointerEvent) => {
+      if (!list.has(ev.pointerId)) return
+      list.set(ev.pointerId, { x: ev.clientX, y: ev.clientY })
+      if (g.mode === 'pinch' && g.pinch) {
+        const [a, b] = [...list.values()]
+        if (!a || !b) return
+        const r = rect()
+        const p = g.pinch
+        const k = clampZoom(p.view.k * Math.hypot(a.x - b.x, a.y - b.y) / p.d)
+        // 捏下去时两指中点底下的那一点，跟着现在的两指中点走
+        const sx = (p.mx - p.view.x) / p.view.k
+        const sy = (p.my - p.view.y) / p.view.k
+        const mx = (a.x + b.x) / 2 - r.left
+        const my = (a.y + b.y) / 2 - r.top
+        setViewNow({ x: mx - sx * k, y: my - sy * k, k })
+        return
+      }
+      // 结点被按住拿起来了（map-drag.ts）：这一下是拖结点，不挪画布
+      if (document.body.classList.contains('dm-dragging')) return
+      if (g.mode === 'idle') {
+        if (Math.hypot(ev.clientX - g.start.px, ev.clientY - g.start.py) < TOUCH_PAN_SLOP) return
+        g.mode = 'pan'
+        g.moved = true
+        // 从这一刻的手指位置起算，画面不会先跳一下
+        g.start = { px: ev.clientX, py: ev.clientY, x: view.current.x, y: view.current.y }
+      }
+      setViewNow({ x: g.start.x + ev.clientX - g.start.px, y: g.start.y + ev.clientY - g.start.py, k: view.current.k })
+      const now = performance.now()
+      g.trail = [...g.trail.filter((p) => now - p.t <= VELOCITY_WINDOW_MS), { t: now, x: ev.clientX, y: ev.clientY }]
+    }
+    const onUp = (ev: PointerEvent) => {
+      if (!list.delete(ev.pointerId)) return
+      if (list.size === 1) {
+        // 两指松了一根：剩下那根接着拖
+        const [rest] = [...list.values()]
+        if (rest) { beginPan(rest.x, rest.y); g.mode = 'pan' }
+        return
+      }
+      if (list.size > 0) return
+      detach()
+      if (g.mode === 'pan' && ev.type === 'pointerup') fling(g.trail)
+      g.mode = 'idle'
+      if (g.moved) {
+        const eat = (ce: MouseEvent) => { ce.stopPropagation(); ce.preventDefault() }
+        window.addEventListener('click', eat, true)
+        window.setTimeout(() => window.removeEventListener('click', eat, true), TOUCH_EAT_CLICK_MS)
+      }
+    }
+    const detach = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+      if (touchDetach.current === detach) touchDetach.current = null
+    }
+    touchDetach.current = detach
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+  }, [fling, setViewNow, stopMotion])
+
   const onPanStart = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (TOUCH_NOTES && e.pointerType === 'touch') { onTouchPointerDown(e); return }
     if (e.button !== 0) return
     // 按在结点、按钮上的不算：那是选中、拖结点、点按钮
     if ((e.target as HTMLElement).closest('.dm-node, button, input')) return
@@ -317,32 +454,12 @@ export function useMapStage(layoutKey: unknown, resetKey: unknown): Stage {
       canvas.removeEventListener('pointermove', onMove)
       canvas.removeEventListener('pointerup', onUp)
       canvas.removeEventListener('pointercancel', onUp)
-      // 松手带惯性：按最后一小段的速度接着滑，慢慢停
-      const now = performance.now()
-      const recent = trail.filter((p) => now - p.t <= VELOCITY_WINDOW_MS)
-      const first = recent[0]
-      const last = recent[recent.length - 1]
-      if (!first || !last || last.t === first.t) return
-      let vx = (last.x - first.x) / (last.t - first.t)
-      let vy = (last.y - first.y) / (last.t - first.t)
-      if (Math.hypot(vx, vy) < MIN_FLING_SPEED) return
-      let prev = now
-      const slide = (t: number) => {
-        const dt = Math.max(0, t - prev)
-        prev = t
-        const decay = FRICTION_PER_MS ** dt
-        vx *= decay
-        vy *= decay
-        const v = view.current
-        setViewNow({ x: v.x + vx * dt, y: v.y + vy * dt, k: v.k })
-        motion.current = Math.hypot(vx, vy) > MIN_SPEED ? requestAnimationFrame(slide) : null
-      }
-      motion.current = requestAnimationFrame(slide)
+      fling(trail)
     }
     canvas.addEventListener('pointermove', onMove)
     canvas.addEventListener('pointerup', onUp)
     canvas.addEventListener('pointercancel', onUp)
-  }, [setViewNow, stopMotion])
+  }, [fling, onTouchPointerDown, setViewNow, stopMotion])
 
   const reveal = useCallback((nodeId: string) => {
     const canvas = canvasRef.current

@@ -4,7 +4,8 @@
 //   · AI 人设、语音：逐项对应，多放了 desktop 只在草稿里、没有界面的语音字段（「高级」里）
 //   · 模型和百炼 / Anthropic 的 Key：在 ModelCenter，这里不重复
 //   · 网络代理：端口存在原生层（lib/network.ts），留空跟随系统 VPN 或系统代理
-//   · 窗口、截图、追踪、独显、数据库位置：手机端没有对应的东西，没搬
+//   · 存储空间：StorageSection.tsx（对应 desktop 设置里的「存储空间」，换数据文件夹手机上没有）
+//   · 窗口、截图、追踪、独显：手机端没有对应的东西，没搬
 //
 // 配置走 chatController：它手里的 config 是运行中读的那份，和 desktop App.tsx 的 config 状态是一个角色。
 // 绕开它直接存盘的话，它手里还是旧值，新人设不生效，下一次 ctrl.updateConfig 还会把存盘的内容盖回去。
@@ -38,6 +39,7 @@ import {
   rebaseDraft,
   type SettingsDraft,
 } from './SettingsDraft'
+import StorageSection from './StorageSection'
 import { showTip } from './tip'
 
 interface Props {
@@ -45,12 +47,13 @@ interface Props {
   readonly onClose: () => void
 }
 
-type SectionId = 'persona' | 'voice' | 'network'
+type SectionId = 'persona' | 'voice' | 'network' | 'storage'
 
 const SECTION_LIST: { value: SectionId; label: string }[] = [
   { value: 'persona', label: 'AI 人设' },
   { value: 'voice', label: '语音' },
   { value: 'network', label: '网络' },
+  { value: 'storage', label: '存储空间' },
 ]
 
 const AI_MODE_OPTIONS: { value: SettingsDraft['aiMode']; label: string }[] = [
@@ -171,6 +174,7 @@ export default function FairySettingsSheet({ visible, onClose }: Props) {
               {activeSection === 'voice' && (
                 <VoiceSection draft={draft} update={update} fishKey={fishKey} onFishKeyChange={(v) => { setFishKey(v); setSaved(false) }} />
               )}
+              {activeSection === 'storage' && <StorageSection />}
               {activeSection === 'network' && (
                 <Field
                   label="代理端口"
@@ -183,6 +187,8 @@ export default function FairySettingsSheet({ visible, onClose }: Props) {
               )}
             </ScrollView>
 
+            {/* 存储空间里的操作当场生效，没有要保存的 */}
+            {activeSection !== 'storage' && (
             <View style={styles.footer}>
               <Pressable
                 accessibilityRole="button"
@@ -194,6 +200,7 @@ export default function FairySettingsSheet({ visible, onClose }: Props) {
                 <Text style={[styles.saveText, dirty && styles.saveTextOn]}>{saved ? '已应用 ✓' : '保存'}</Text>
               </Pressable>
             </View>
+            )}
           </Pressable>
         </Pressable>
       </KeyboardAvoidingView>

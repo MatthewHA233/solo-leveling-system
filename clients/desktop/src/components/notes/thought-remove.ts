@@ -9,10 +9,10 @@
 //   存之前先让开着这一页的编辑器把没存的改动存掉，存完让它重读（和 anchor-outline.ts 一个规矩）。
 // ══════════════════════════════════════════════
 
-import { fetchNotePage, updateNotePage } from '../../lib/notes-api'
+import { fetchNotePage, type NotePage } from '../../lib/notes-api'
 import { THOUGHT_HL_STYLES, THOUGHT_STYLE } from './editor/thought-marks'
-import { blocksToText } from './note-model'
-import { announceIndexChanged, announcePageReplaced, flushOpenPage } from './notes-store'
+import { announceIndexChanged, flushOpenPage } from './notes-store'
+import { baseOf, saveEdited } from './page-sync'
 
 type Json = Record<string, unknown>
 /** 改一串行内内容：返回新的一串和有没有动过 */
@@ -138,10 +138,9 @@ function mapBlocks(blocks: readonly unknown[], edit: InlineEdit): { blocks: unkn
   return { blocks: out, hit }
 }
 
-async function savePage(pageId: string, blocks: unknown[]): Promise<void> {
-  // blocksToText 只读块的字，类型宽一点没关系
-  await updateNotePage(pageId, { content: blocks, contentText: blocksToText(blocks as Parameters<typeof blocksToText>[0]) })
-  announcePageReplaced(pageId)
+/** 存回去：带着读到的那一版当版本守卫，期间别处改过就合并再存（page-sync.ts）；开着这一页的编辑器跟着重读 */
+async function savePage(page: NotePage, blocks: unknown[]): Promise<void> {
+  await saveEdited(page.id, baseOf(page), blocks)
   announceIndexChanged()
 }
 
@@ -151,7 +150,7 @@ export async function removeThoughtFromPage(pageId: string, id: string): Promise
   const page = await fetchNotePage(pageId)
   const { blocks, hit } = mapBlocks(page.content as unknown[], (items) => scrubInline(items, id))
   if (!hit) throw new Error('那一页上找不到这条批注了')
-  await savePage(pageId, blocks)
+  await savePage(page, blocks)
 }
 
 /** 把 pageId 这一页上 id 这条批注的话换成 text（涂过的原文不动） */
@@ -164,5 +163,5 @@ export async function rewriteThoughtOnPage(pageId: string, id: string, text: str
   let { blocks } = mapBlocks(page.content as unknown[], (items) => replaceWords(items, id, words, state))
   if (!state.done) blocks = mapBlocks(blocks, (items) => appendAfterChip(items, id, words, state)).blocks
   if (!state.done) throw new Error('那一页上找不到这条批注了')
-  await savePage(pageId, blocks)
+  await savePage(page, blocks)
 }

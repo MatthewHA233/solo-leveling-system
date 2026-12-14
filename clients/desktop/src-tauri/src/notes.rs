@@ -106,6 +106,10 @@ pub struct NoteAsset {
 
 #[derive(Debug, Deserialize)]
 pub struct CreateNotePageRequest {
+    /// 调用方自己起的 id（手机上新建的页带着它，两边 id 就一样）。要是 uuid 的写法（小写、带横线）；
+    /// 写法不对就不用它、照旧起一个；已经有页面占着这个 id 就报错不建（多半是上次建成了、回音没收到，调用方去读那一页）
+    #[serde(default)]
+    pub id: Option<String>,
     pub parent_id: Option<String>,
     pub title: Option<String>,
     pub icon: Option<String>,
@@ -255,6 +259,23 @@ pub struct UpdateNotePageRequest {
     pub summary: Option<String>,
     /// 锚点的别的说法，整份换掉
     pub aliases: Option<Vec<String>>,
+    /// 版本守卫：带了就要和库里这一页现在的 updated_at 一样才写，不一样回冲突、不写。
+    /// 手机推改动、电脑端整页写正文（编辑器和各处读出来改完再存的，前端 components/notes/page-sync.ts）都带；
+    /// 只改收藏、图标这类单个字段的不带。见 notes_update_page_guarded
+    pub base_updated_at: Option<String>,
+}
+
+/// 改一页没成：Conflict = 带了 base_updated_at、页面在那之后改过了（带着库里现在的 updated_at）
+#[derive(Debug)]
+pub enum NotesUpdateError {
+    Conflict(String),
+    Other(String),
+}
+
+impl From<String> for NotesUpdateError {
+    fn from(e: String) -> Self {
+        NotesUpdateError::Other(e)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -459,13 +480,34 @@ pub(crate) fn insert_page(
     kind: &str,
     title: &str,
     icon: Option<String>,
+    content: serde_json::Value,
+    content_text: &str,
+    source: Option<(&str, &str)>,
+) -> Result<NotePageMeta, String> {
+    insert_page_as(conn, Uuid::new_v4().to_string(), parent_id, kind, title, icon, content, content_text, source)
+}
+
+/// 调用方起的页面 id 能不能用：uuid 的标准写法（小写、带横线），不收别的写法
+fn is_client_page_id(id: &str) -> bool {
+    Uuid::parse_str(id).is_ok_and(|u| u.hyphenated().to_string() == id)
+}
+
+/// 同 insert_page，id 由调用方给（调用方负责先查过没被占用）
+#[allow(clippy::too_many_arguments)]
+fn insert_page_as(
+    conn: &Connection,
+    id: String,
+    parent_id: Option<String>,
+    kind: &str,
+    title: &str,
+    icon: Option<String>,
     mut content: serde_json::Value,
     content_text: &str,
     source: Option<(&str, &str)>,
 ) -> Result<NotePageMeta, String> {
     let now = now_string();
     let meta = NotePageMeta {
-        id: Uuid::new_v4().to_string(),
+        id,
         parent_id: parent_id.clone(),
         kind: kind.to_string(),
         title: clamp_title(title),
@@ -640,6 +682,19 @@ impl Database {
 
     pub async fn notes_create_page(&self, req: CreateNotePageRequest) -> Result<NotePageMeta, String> {
         let conn = self.conn.lock().await;
+        // 调用方起的 id：写法对、没被占用才用（规则见 CreateNotePageRequest.id）
+        let id = match req.id.as_deref().map(str::trim).filter(|s| is_client_page_id(s)) {
+            Some(want) => {
+                let taken: bool = conn
+                    .query_row("SELECT EXISTS(SELECT 1 FROM note_pages WHERE id = ?)", params![want], |row| row.get(0))
+                    .map_err(|e| e.to_string())?;
+                if taken {
+                    return Err(format!("页面 id 已经被占用：{want}"));
+                }
+                want.to_string()
+            }
+            None => Uuid::new_v4().to_string(),
+        };
         let parent_id = req.parent_id.filter(|p| !p.is_empty());
         if let Some(p) = parent_id.as_deref() {
             require_live(&conn, p).map_err(|e| format!("父页面不可用：{}", e))?;
@@ -655,9 +710,9 @@ impl Database {
             if target_meta.kind != "anchor" {
                 return Err("只有锚点能放分身".to_string());
             }
-            return insert_page(&conn, parent_id, kind, "", None, serde_json::json!([]), "", Some((ALIAS_SOURCE, target)));
+            return insert_page_as(&conn, id, parent_id, kind, "", None, serde_json::json!([]), "", Some((ALIAS_SOURCE, target)));
         }
-        insert_page(&conn, parent_id, kind, req.title.as_deref().unwrap_or(""), req.icon, initial_content(kind), "", None)
+        insert_page_as(&conn, id, parent_id, kind, req.title.as_deref().unwrap_or(""), req.icon, initial_content(kind), "", None)
     }
 
     /// 单独写一张想法卡片（没贴着任何语境）：一行一个段落
@@ -706,13 +761,37 @@ impl Database {
     }
 
     pub async fn notes_update_page(&self, id: &str, req: UpdateNotePageRequest) -> Result<(), String> {
+        self.notes_update_page_guarded(id, req).await.map(|_| ()).map_err(|e| match e {
+            NotesUpdateError::Conflict(at) => format!("页面在 {at} 又改过了，先重新读一遍"),
+            NotesUpdateError::Other(e) => e,
+        })
+    }
+
+    /// 改一页。带了 base_updated_at 时先比版本：和库里现在的 updated_at 不一样就不写，回 Conflict。
+    /// 比版本和写在同一把锁里，中间插不进别的保存。内容类改动的 updated_at 同一秒也往后挪一秒（同 protocol_sync.rs bumped），
+    /// 所以同一秒里存了两次，第二次之后的版本也和第一次之后的不一样。
+    /// 成功返回写完以后这一页的 updated_at（同一把锁里读的，调用方拿它当下一次的 base_updated_at）
+    pub async fn notes_update_page_guarded(&self, id: &str, req: UpdateNotePageRequest) -> Result<String, NotesUpdateError> {
         let conn = self.conn.lock().await;
         // 回收站里的页面也收：切页时「最后一次保存」可能和「移到回收站」前后脚到，先到的删除不能把改动挡掉。
         // 界面上回收站的页面是只读的，正常操作不会再往里写。
         if get_meta(&conn, id)?.is_none() {
-            return Err("页面不存在".to_string());
+            return Err(NotesUpdateError::Other("页面不存在".to_string()));
         }
+        if let Some(base) = req.base_updated_at.as_deref() {
+            let current: String = conn
+                .query_row("SELECT updated_at FROM note_pages WHERE id = ?", params![id], |row| row.get(0))
+                .map_err(|e| e.to_string())?;
+            if current != base.trim() {
+                return Err(NotesUpdateError::Conflict(current));
+            }
+        }
+        Self::update_page_locked(&conn, id, req).map_err(NotesUpdateError::Other)?;
+        conn.query_row("SELECT updated_at FROM note_pages WHERE id = ?", params![id], |row| row.get(0))
+            .map_err(|e| NotesUpdateError::Other(e.to_string()))
+    }
 
+    fn update_page_locked(conn: &Connection, id: &str, req: UpdateNotePageRequest) -> Result<(), String> {
         let mut sets: Vec<&str> = Vec::new();
         let mut vals: Vec<Value> = Vec::new();
         // 只有内容类改动才算「编辑过」（收藏 / 全宽不刷新 updated_at）
@@ -804,7 +883,8 @@ impl Database {
             return Ok(());
         }
         if touched {
-            sets.push("updated_at = ?");
+            sets.push("updated_at = CASE WHEN updated_at >= ? THEN datetime(updated_at, '+1 second') ELSE ? END");
+            vals.push(Value::Text(now.clone()));
             vals.push(Value::Text(now));
         }
         vals.push(Value::Text(id.to_string()));
@@ -1111,6 +1191,18 @@ impl Database {
         index::clear_mention_mutes(&conn, anchor_id)
     }
 
+    /// 全部锚点屏蔽过的提到（手机对齐用）
+    pub async fn notes_mention_mutes(&self) -> Result<Vec<index::MentionMute>, String> {
+        let conn = self.conn.lock().await;
+        index::list_mention_mutes(&conn)
+    }
+
+    /// 一页里每一块最后改内容的时刻（规则见 notes_index::block_times）：（那时整页的 updated_at，块 id → 时刻）
+    pub async fn notes_block_times(&self, page_id: &str) -> Result<Option<(String, std::collections::HashMap<String, String>)>, String> {
+        let conn = self.conn.lock().await;
+        index::block_times(&conn, page_id)
+    }
+
     pub async fn notes_anchor_timeline(&self, before: Option<&str>, limit: i64) -> Result<Vec<index::AnchorEvent>, String> {
         let conn = self.conn.lock().await;
         index::anchor_timeline(&conn, before, limit)
@@ -1160,6 +1252,19 @@ impl Database {
         mime: &str,
         bytes: &[u8],
     ) -> Result<NoteAsset, String> {
+        self.notes_save_asset_as(page_id, original_name, mime, bytes, None).await
+    }
+
+    /// 同 notes_save_asset。client_name = 调用方起好的文件名（手机上新加的图带着它，两边名字一样）：
+    /// 是附件名的写法（uuid.扩展名）、还没有这个文件才用它；不合格或已被占用就照旧起一个新名字
+    pub async fn notes_save_asset_as(
+        &self,
+        page_id: Option<String>,
+        original_name: &str,
+        mime: &str,
+        bytes: &[u8],
+        client_name: Option<&str>,
+    ) -> Result<NoteAsset, String> {
         if bytes.is_empty() {
             return Err("文件是空的".to_string());
         }
@@ -1167,10 +1272,40 @@ impl Database {
             return Err(format!("文件太大（上限 {} MB）", NOTE_ASSET_MAX_BYTES / 1024 / 1024));
         }
         let mime = if mime.trim().is_empty() { "application/octet-stream" } else { mime.trim() };
-        let name = format!("{}.{}", Uuid::new_v4(), asset_ext(original_name, mime));
         let dir = note_assets_dir();
         tokio::fs::create_dir_all(&dir).await.map_err(|e| format!("创建附件目录失败: {}", e))?;
-        tokio::fs::write(dir.join(&name), bytes).await.map_err(|e| format!("写入附件失败: {}", e))?;
+        // create_new：同名文件已经在了就不覆盖（同时来两个同名的也只有一个拿得到）
+        let wanted = client_name.map(str::trim).filter(|n| is_valid_asset_name(n));
+        let mut claimed = None;
+        if let Some(want) = wanted {
+            let known: bool = {
+                let conn = self.conn.lock().await;
+                conn.query_row("SELECT EXISTS(SELECT 1 FROM note_assets WHERE name = ?)", params![want], |row| row.get(0))
+                    .unwrap_or(true)
+            };
+            if !known {
+                if let Ok(mut file) = tokio::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(want)).await {
+                    use tokio::io::AsyncWriteExt;
+                    let written = async {
+                        file.write_all(bytes).await?;
+                        file.flush().await
+                    }.await;
+                    if let Err(e) = written {
+                        let _ = tokio::fs::remove_file(dir.join(want)).await;
+                        return Err(format!("写入附件失败: {}", e));
+                    }
+                    claimed = Some(want.to_string());
+                }
+            }
+        }
+        let name = match claimed {
+            Some(name) => name,
+            None => {
+                let name = format!("{}.{}", Uuid::new_v4(), asset_ext(original_name, mime));
+                tokio::fs::write(dir.join(&name), bytes).await.map_err(|e| format!("写入附件失败: {}", e))?;
+                name
+            }
+        };
 
         let original: String = original_name.chars().take(200).collect();
         let conn = self.conn.lock().await;

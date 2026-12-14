@@ -11,6 +11,8 @@
 //     · 删除留 deleted_at 标记：删规则、取消勾都是软删，对端才知道
 //     · 时间戳只到秒：同一行每次本机改动的 updated_at 都比上一次大（同一秒就往后挪一秒，同 db.rs BUMPED_UPDATED_AT）；
 //       导入时时间戳相同、对面是删除而本地还在，也采用（删除赢，同 should_apply_block_row）
+//     · 导入时对面新的一行盖掉了本机还没推过去的改动（浮岛、勾选，连同计划任务、计划块），记一条同步冲突
+//       （sync_conflicts.rs；手机端 SyncConflicts.kt），笔记的「同步冲突」页里能看、能恢复成本机那一版
 //
 //   GET    /api/islands                                规则列表
 //   POST   /api/islands                                新建 { doc }

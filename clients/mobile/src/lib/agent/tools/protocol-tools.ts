@@ -6,8 +6,10 @@
 //   也能照主人说的建规则、改规则（SaveWatchRule）和改名单（SaveWatchPreset）。
 //   规则和预设后端不记谁改的、不分磨合期，所以把关放在这里：被过了磨合期的协议调用着的规则 / 预设，改它要带理由，
 //   和改条文同一个标准。建规则、建预设和立协议一样要主人开口。
-//   desktop src/lib/agent/agent-tools-protocol.ts 的手机端：协议、章程、规则都在电脑上，经局域网读写
-//   （lib/protocol/*，同名同签名），连不上时由 tools/index.ts 给的 desktop 声明说明白。和桌面端的差异只有这几处：
+//   desktop src/lib/agent/agent-tools-protocol.ts 的手机端：协议、章程、规则、预设读写手机本机的协议志
+//   （lib/protocol/*，同名同签名；原生 solevupdb/ProtocolStore.kt，跟着局域网同步和电脑互推，写入把关两端各一份），
+//   电脑不在也能用；来路的锚点句要经局域网查电脑上的笔记，连不上时由 tools/index.ts 给的 desktop 声明说明白。
+//   和桌面端的差异只有这几处：
 //   导入；改名用 renameProtocol（手机端的 protocol-api 只有改名）；手机端的 ProposeNote 不带协议，
 //   所以来路的句子笔记里还没有时，只提给主人认、不说会自动关联；「左边的协议页」说成「协议志」；
 //   找应用的 exe 名用 GetAppUsage。改工具要两端一起改。

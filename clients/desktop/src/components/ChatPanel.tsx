@@ -19,6 +19,7 @@ import { theme, ti } from '../theme'
 import type { ChatMessage, OmniDebugInfo } from '../App'
 import type { ApiRequestSnapshot } from '../lib/llm/api'
 import { CHAT_IMAGES_UPDATED, MAX_CHAT_IMAGES, prepareChatImage, type PendingImage } from '../lib/agent/chat-images'
+import { fetchBackChatMedia } from '../lib/storage-api'
 import type { ModelCallLog, ModelDef, ModelFreeQuota } from '../lib/local-api'
 import { MODEL_SELECT_POPUP_WIDTH, modelSelectOption } from '../lib/model-display'
 import { getFeatureModel, listModelFreeQuotas, setFeatureModel } from '../lib/model-audit'
@@ -990,18 +991,43 @@ function ReasoningBlock({ text, answered }: { text: string; answered: boolean })
 function BubbleImages({ images }: { images: NonNullable<ChatMessage['images']> }) {
   const [preview, setPreview] = useState<string | null>(null)
   const [missing, setMissing] = useState<readonly string[]>([])
+  // 点占位取回（规则见 src-tauri/src/chat_media.rs）：取的时候 / 没取到的原因
+  const [fetching, setFetching] = useState<Record<string, string>>({})
+  // 取回来的图换个地址，免得用上加载失败时的缓存
+  const [version, setVersion] = useState(0)
   // 同步拉到了新图片文件：占位再试一次
   useEffect(() => {
-    const retry = () => setMissing([])
+    const retry = () => {
+      setMissing([])
+      setVersion((v) => v + 1)
+    }
     window.addEventListener(CHAT_IMAGES_UPDATED, retry)
     return () => window.removeEventListener(CHAT_IMAGES_UPDATED, retry)
   }, [])
+  const fetchBack = async (id: string) => {
+    if (fetching[id] === '正在取回…') return
+    setFetching((prev) => ({ ...prev, [id]: '正在取回…' }))
+    const r = await fetchBackChatMedia('image', id).catch((e) => ({ ok: false, reason: String(e) }))
+    setFetching((prev) => {
+      const next = { ...prev }
+      if (r.ok) delete next[id]
+      else next[id] = r.reason ?? '没取回来'
+      return next
+    })
+    if (r.ok) window.dispatchEvent(new Event(CHAT_IMAGES_UPDATED))
+  }
   return (
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
       {images.map((img) => (missing.includes(img.id) || !img.url ? (
-        <div key={img.id} style={{ width: 96, height: 96, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 6, boxSizing: 'border-box', fontSize: 11, lineHeight: 1.4, textAlign: 'center', color: theme.paperMuted, border: '1px solid rgba(255,255,255,0.1)', borderRadius: 3 }}>
-          图片不在这台设备上
-        </div>
+        <button
+          key={img.id}
+          type="button"
+          title="点一下从别的设备取回"
+          onClick={() => { void fetchBack(img.id) }}
+          style={{ width: 96, height: 96, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 6, boxSizing: 'border-box', fontSize: 11, lineHeight: 1.4, textAlign: 'center', color: theme.paperMuted, background: 'transparent', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 3, cursor: 'pointer', fontFamily: 'inherit' }}
+        >
+          {fetching[img.id] ?? '图片不在这台设备上，点一下取回'}
+        </button>
       ) : (
         <button
           key={img.id}
@@ -1011,7 +1037,8 @@ function BubbleImages({ images }: { images: NonNullable<ChatMessage['images']> }
           style={{ width: 96, height: 96, padding: 0, border: 'none', borderRadius: 3, overflow: 'hidden', cursor: 'zoom-in', background: 'transparent' }}
         >
           <img
-            src={img.url}
+            key={version}
+            src={version > 0 ? `${img.url}?v=${version}` : img.url}
             alt=""
             onError={() => setMissing((prev) => [...prev, img.id])}
             style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}

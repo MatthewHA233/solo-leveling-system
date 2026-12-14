@@ -32,6 +32,7 @@ import { anchorHlAtDom, anchorUsedIn, formatAnchorHl, parseAnchorHl, sentenceAro
 import { drawingIntentId, linedText, removeAnchorIntent, setIntentSentence } from './anchor-intent'
 import { writeAnchorSentence } from './anchor-sentence-store'
 import type { NoteEditorInstance } from './note-schema'
+import { TOUCH_NOTES } from '../touch-notes'
 
 /** 停这么久出锚点浮窗（几乎是马上；只是不让划过去的鼠标把窗口带出来） */
 const PEEK_HOVER_MS = 120
@@ -144,10 +145,39 @@ export function AnchorHoverPanel({ editor, pageId, readOnly, onError }: {
       setTarget(null)
       openNotePage(anchorId, sentenceId || undefined)
     }
-    dom.addEventListener('mouseover', onOver)
-    dom.addEventListener('mouseout', onOut)
+    // 手机上（TOUCH_NOTES）没有悬停：点一下锚点词 = 出浮窗（窄屏上是贴底的面板），点外面或返回键关；
+    //   进锚点页从浮窗里点名字或「更多」。这一下拦在抬手时：不落光标、不弹键盘，也不再有 click（电脑上的 click 是进锚点页）。
+    //   锚点意图（紫色的词）点一下照旧是画线模式，长按出它自己的菜单（intent-chip.tsx）。
+    let down: { x: number; y: number; at: number; el: HTMLElement } | null = null
+    const onTouchStart = (e: TouchEvent) => {
+      const touch = e.touches.length === 1 ? e.touches[0] : undefined
+      const el = touch && e.target instanceof Element ? e.target.closest<HTMLElement>('.nt-anchor-hl') : null
+      down = touch && el ? { x: touch.clientX, y: touch.clientY, at: performance.now(), el } : null
+    }
+    const onTouchEnd = (e: TouchEvent) => {
+      const d = down
+      down = null
+      const touch = e.changedTouches[0]
+      if (!d || !touch || Math.hypot(touch.clientX - d.x, touch.clientY - d.y) > 10 || performance.now() - d.at > 450) return
+      const found = readTarget(d.el)
+      if (!found || drawingIntentId()) return
+      e.preventDefault()
+      clear('hide')
+      clear('peek')
+      hold.current = { pinned: true, over: false }
+      setTarget(found)
+    }
+    if (TOUCH_NOTES) {
+      dom.addEventListener('touchstart', onTouchStart, { passive: true })
+      dom.addEventListener('touchend', onTouchEnd, { passive: false })
+    } else {
+      dom.addEventListener('mouseover', onOver)
+      dom.addEventListener('mouseout', onOut)
+    }
     dom.addEventListener('click', onClick)
     return () => {
+      dom.removeEventListener('touchstart', onTouchStart)
+      dom.removeEventListener('touchend', onTouchEnd)
       dom.removeEventListener('mouseover', onOver)
       dom.removeEventListener('mouseout', onOut)
       dom.removeEventListener('click', onClick)

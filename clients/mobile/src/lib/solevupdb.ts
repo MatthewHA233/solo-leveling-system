@@ -221,6 +221,8 @@ interface SolevupDbNative {
   deleteIsland(id: string): Promise<boolean>
   listIslandChecks(date: string): Promise<IslandCheckRow[]>
   setIslandCheck(date: string, islandId: string, itemId: string, done: boolean): Promise<boolean>
+  /** 协议志（ProtocolStore.kt）：照电脑端 protocols_api.rs 的路径处理一次调用，回 { success, data, error } 的 JSON 文本 */
+  protocolCall(method: string, path: string, body: string | null): Promise<string>
   listBlocksInRange(from: string, to: string): Promise<BlockRow[]>
   deleteTag(tagId: number): Promise<number>
   deleteCategory(categoryId: number): Promise<number>
@@ -406,6 +408,18 @@ export const solevupPlans = {
   setIslandCheck: (date: string, islandId: string, itemId: string, done: boolean) =>
     planNative().setIslandCheck(date, islandId, itemId, done),
   listBlocksInRange: (from: string, to: string) => planNative().listBlocksInRange(from, to),
+}
+
+// ── 协议志（ProtocolStore.kt，规则见那个文件头）：协议、章程、监督规则、预设在手机上有自己的一份 ──
+
+/** 一次调用，路径和形状同电脑端 protocols_api.rs；回的是 { success, data, error } 信封。写成功后原生层会直推电脑 */
+export async function solevupProtocolCall<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<{ success: boolean; data?: T; error?: string }> {
+  const text = await planNative().protocolCall(method, path, body === undefined ? null : JSON.stringify(body))
+  return JSON.parse(text) as { success: boolean; data?: T; error?: string }
 }
 
 export async function solevupDeleteTag(tagId: number): Promise<number> {

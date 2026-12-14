@@ -1309,6 +1309,56 @@ pub(crate) fn clear_mention_mutes(conn: &Connection, anchor_id: &str) -> Result<
         .map_err(|e| e.to_string())
 }
 
+/// 屏蔽过的一处提到（全部锚点的，手机对齐用）
+#[derive(Debug, Serialize)]
+pub struct MentionMute {
+    pub anchor_id: String,
+    pub page_id: String,
+    /// 空串 = 这一整页
+    pub block_id: String,
+    pub created_at: String,
+}
+
+pub(crate) fn list_mention_mutes(conn: &Connection) -> Result<Vec<MentionMute>, String> {
+    let mut stmt = conn
+        .prepare("SELECT anchor_id, page_id, block_id, created_at FROM note_mention_mutes ORDER BY anchor_id, created_at")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| Ok(MentionMute { anchor_id: r.get(0)?, page_id: r.get(1)?, block_id: r.get(2)?, created_at: r.get(3)? }))
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+/// 一页里每一块最后改内容的时刻（note_blocks.updated_at，只挪了位置不算），手机合并时按块比先后用。
+/// 索引和正文对不上（旧版本的应用改过正文、还没重对）返回 None：这时的时刻不可信。
+/// 每一块的时刻截到不晚于整页的 updated_at：索引是后来补对的时候，块记的是补对的那一刻，比真改的晚。
+/// 返回（读的时候整页的 updated_at，块 id → 时刻）
+pub(crate) fn block_times(conn: &Connection, page_id: &str) -> Result<Option<(String, HashMap<String, String>)>, String> {
+    let err = |e: rusqlite::Error| e.to_string();
+    let page: Option<(String, Option<String>, String)> = conn
+        .query_row(
+            "SELECT content, blocks_stamp, updated_at FROM note_pages WHERE id = ?",
+            params![page_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(err)?;
+    let Some((content, stamp, page_at)) = page else { return Ok(None) };
+    if stamp.as_deref() != Some(content_stamp(&content).as_str()) {
+        return Ok(None);
+    }
+    let mut stmt = conn.prepare("SELECT id, updated_at FROM note_blocks WHERE page_id = ?").map_err(err)?;
+    let rows = stmt
+        .query_map(params![page_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(err)?;
+    let mut out = HashMap::new();
+    for row in rows {
+        let (id, at) = row.map_err(err)?;
+        out.insert(id, if at > page_at { page_at.clone() } else { at });
+    }
+    Ok(Some((page_at, out)))
+}
+
 /// 长的一块只留对上的那个词前后的一段（按字符算）
 fn clip_around(text: &str, word: &str, max: usize) -> String {
     let chars: Vec<char> = text.chars().collect();

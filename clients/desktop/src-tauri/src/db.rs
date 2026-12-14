@@ -231,6 +231,13 @@ pub struct SyncExport {
     pub plan_islands: Vec<crate::islands::SyncIsland>,
     #[serde(default)]
     pub plan_island_checks: Vec<crate::islands::SyncIslandCheck>,
+    /// 协议志（协议、章程和各版、预设、监督规则、开局文档；电脑上的局只从电脑给手机）。规则见 protocol_sync.rs 文件头
+    #[serde(default)]
+    pub protocol_journal: crate::protocol_sync::ProtocolJournalSync,
+    /// 同步冲突的记录（手机上按行同步时记下的「被盖掉的改动」跟着整份同步推过来；规则见 sync_conflicts.rs 文件头）。
+    /// 电脑导出时不带（手机经 /api/notes/conflicts 拉）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sync_conflicts: Vec<serde_json::Value>,
 }
 
 /// 在设备间共享的设置（Fish 音色和模型）。规则两端相同，改了要同时改（手机端 SolevupDb.kt）：
@@ -408,6 +415,9 @@ pub struct SyncImportResult {
     pub plan_islands: usize,
     #[serde(default)]
     pub plan_island_checks: usize,
+    /// 协议志写进去的行数（几张表合在一起）
+    #[serde(default)]
+    pub protocol_journal: usize,
     pub skipped: usize,
 }
 
@@ -756,11 +766,10 @@ pub struct Database {
 }
 
 impl Database {
-    /// 默认数据目录（新品牌 Solevup）
+    /// 数据文件夹。所有放在数据文件夹里的东西（库、聊天图片和录音、笔记附件、备份……）都从这里拼路径。
+    /// 主人在设置里换过位置的话是新位置：启动时读默认位置里的指针文件，规则见 data_dir.rs
     pub fn default_data_dir() -> PathBuf {
-        dirs::data_local_dir()
-            .unwrap_or_else(|| std::path::PathBuf::from("."))
-            .join("solevup")
+        crate::data_dir::current()
     }
 
     /// 初始化数据库（指定路径）
@@ -799,45 +808,6 @@ impl Database {
         let metadata = std::fs::metadata(&self.db_path)
             .map_err(|e| format!("无法获取文件信息: {}", e))?;
         Ok(metadata.len())
-    }
-
-    /// 迁移数据库到新路径
-    pub fn migrate_to(new_data_dir: PathBuf, old_db: &Self) -> Result<Self, String> {
-        log::info!("[Database] 开始迁移: {:?} -> {:?}", old_db.db_path, new_data_dir);
-
-        // 确保新目录存在
-        std::fs::create_dir_all(&new_data_dir)
-            .map_err(|e| format!("无法创建目标目录: {}", e))?;
-
-        let new_db_path = new_data_dir.join("solo.db");
-
-        // 如果目标已存在，先删除
-        if new_db_path.exists() {
-            std::fs::remove_file(&new_db_path)
-                .map_err(|e| format!("无法删除目标文件: {}", e))?;
-        }
-
-        // 关闭旧连接（通过丢弃 old_db）
-        // 注意：调用方需要确保 old_db 不再被使用
-
-        // 复制数据库文件
-        std::fs::copy(&old_db.db_path, &new_db_path)
-            .map_err(|e| format!("复制数据库失败: {}", e))?;
-
-        // 打开新数据库
-        let conn = Connection::open(&new_db_path)
-            .map_err(|e| format!("无法打开新数据库: {}", e))?;
-
-        conn.execute_batch("PRAGMA foreign_keys = ON;")
-            .map_err(|e| e.to_string())?;
-
-        let new_db = Self {
-            conn: Arc::new(Mutex::new(conn)),
-            db_path: new_db_path,
-        };
-
-        log::info!("[Database] 迁移完成");
-        Ok(new_db)
     }
 
     /// 迁移旧版数据结构（幂等，安全重复运行）
@@ -1510,6 +1480,7 @@ impl Database {
         crate::islands::init_island_tables(&conn)?;
         crate::day_plan::init_day_plan_table(&conn)?;
         crate::sync_engine::init_cursor_tables(&conn)?;
+        crate::sync_conflicts::init_tables(&conn)?;
         crate::jev::init_jev_tables(&conn)?;
         crate::network::init_network_tables(&conn)?;
 
@@ -2647,6 +2618,7 @@ impl Database {
         })).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect::<Vec<_>>();
 
         let (plan_islands, plan_island_checks) = Self::export_islands(&conn, since.as_deref())?;
+        let protocol_journal = crate::protocol_sync::export_journal(&conn, since.as_deref())?;
 
         Ok(SyncExport {
             device_id,
@@ -2665,11 +2637,15 @@ impl Database {
             model_registry,
             plan_islands,
             plan_island_checks,
+            protocol_journal,
+            sync_conflicts: Vec::new(),
         })
     }
 
     pub async fn import_sync(&self, payload: SyncExport) -> Result<SyncImportResult, String> {
         let conn = self.conn.lock().await;
+        // 盯着本机还没推给这台对端的计划层、协议志改动：导完被盖掉了就记一条同步冲突（sync_conflicts.rs）
+        let overwrite_watch = crate::sync_conflicts::OverwriteWatch::start(&conn, &payload.device_id);
         let mut result = SyncImportResult {
             activity_categories: 0,
             activity_tags: 0,
@@ -2688,6 +2664,7 @@ impl Database {
             chat_audio: 0,
             plan_islands: 0,
             plan_island_checks: 0,
+            protocol_journal: 0,
             skipped: 0,
         };
 
@@ -3091,6 +3068,17 @@ impl Database {
         result.plan_islands += islands;
         result.plan_island_checks += checks;
         result.skipped += skipped;
+
+        let (journal, skipped) = crate::protocol_sync::import_journal(&conn, payload.protocol_journal)?;
+        result.protocol_journal += journal;
+        result.skipped += skipped;
+
+        overwrite_watch.finish(&conn);
+        if !payload.sync_conflicts.is_empty() {
+            if let Err(e) = crate::sync_conflicts::upsert(&conn, &payload.sync_conflicts) {
+                log::warn!("[Sync] 合进同步冲突记录失败：{e}");
+            }
+        }
 
         Ok(result)
     }

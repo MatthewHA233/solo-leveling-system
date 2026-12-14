@@ -5,7 +5,8 @@
 //   监督规则：名字 + 开关 + 时段 + 循环 + 监控强度 + 用哪个预设。
 //   应用条目分平台（platform：windows / mac / android，不写 = windows），和浮岛的锁同一套；
 //   手机执行只认 android 的应用（网站、分类这一版手机上不管），电脑只认自己平台的应用和网站。label = 显示用的名字（安卓包名不好认）。
-//   差异：经局域网调电脑（protocol-call.ts）；事件走 DeviceEventEmitter；文字规则和桌面端一致。
+//   差异：读写手机本机的协议志（protocol-call.ts → 原生 solevupdb/ProtocolStore.kt，跟着局域网同步和电脑互推；
+//   「还在用的不让删」照搬了 watch_preset_delete / watch_rule_delete）；事件走 DeviceEventEmitter；文字规则和桌面端一致。
 // ══════════════════════════════════════════════
 
 import { DeviceEventEmitter } from 'react-native'

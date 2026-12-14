@@ -30,7 +30,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 // ══════════════════════════════════════════════
 // 手机执行监督规则 · 执行（桌面端 watch_schedule.rs + protocol_watch.rs + watch_usage.rs 采样那一段的手机版）
-//   · 规则从电脑拉（WatchFetcher）：无障碍服务在的时候每 5 分钟一次，协议志里改了规则马上一次；连不上照最后一份。
+//   · 规则读手机本机的协议志（WatchFetcher → solevupdb/ProtocolStore.kt，和电脑互相同步）：无障碍服务在的时候
+//     每 5 分钟读一次，手机上改了协议志、或者从电脑同步进来了马上一次；读到的存一份 snapshot.json 当缓存。
 //   · 每 20 秒按这一份算一次计划（WatchPlan），前台一换（无障碍窗口事件）就对照计划判断，每 2 秒亮屏时记一次用量。
 //   · 普通强度：名单里的应用到前台 → 回桌面 + 拉起拦截页（BlockActivity）。
 //   · 锁屏强度 + 白名单：盖上一层关不掉的锁屏（WatchCover），桌面也盖住，只能用 Solevup、拨号和白名单里的应用；
@@ -238,6 +239,16 @@ object WatchEnforcer {
   }
 
   // ── 规则 ──
+
+  /**
+   * 手机此刻正在执行（会拦）的监督规则 id：无障碍服务在、总开关开着、没在「结束这一段」的暂停里、强度不是轻度。
+   * 删协议时的把关用（ProtocolStore.protocolsDelete，对应电脑上「这一局靠着它不让删」；轻度电脑上也不开局）
+   */
+  fun enforcingRuleIds(context: Context): Set<String> {
+    init(context)
+    if (service?.get() == null || !isEnabled() || pausedUntil(LocalDateTime.now()) != null) return emptySet()
+    return plan.active.filter { it.strength != "light" }.map { it.id }.toSet()
+  }
 
   fun refresh(context: Context) {
     init(context)

@@ -82,6 +82,14 @@ object SyncJson {
       })
     })
     putModelTables(o, ex)
+    // 协议志：一个对象，每张表一个数组（desktop protocol_sync.rs ProtocolJournalSync）
+    o.put("protocol_journal", ex.protocolJournal.toJson())
+    // 同步冲突的记录（SyncConflicts.kt）：没有就不带，旧电脑也认得
+    if (ex.syncConflicts.isNotEmpty()) {
+      o.put("sync_conflicts", JSONArray().apply {
+        for (text in ex.syncConflicts) try { put(JSONObject(text)) } catch (_: Exception) {}
+      })
+    }
     return o
   }
 
@@ -282,6 +290,7 @@ object SyncJson {
       settings = arr(o, "settings") {
         SolevupDb.SyncSettingRow(it.getString("key"), it.getString("value"), it.getString("updated_at"))
       },
+      protocolJournal = ProtocolJournal.fromJson(o.optJSONObject("protocol_journal")),
     )
 
   fun importResultToJson(r: SolevupDb.ImportResult): JSONObject = JSONObject().apply {
@@ -302,6 +311,7 @@ object SyncJson {
     put("chat_audio", r.chatAudio) // 这一轮拉到的聊天录音文件，desktop SyncImportResult.chat_audio
     put("plan_islands", r.planIslands)
     put("plan_island_checks", r.planIslandChecks)
+    put("protocol_journal", r.protocolJournal)
     put("skipped", r.skipped)
   }
 
@@ -323,6 +333,7 @@ object SyncJson {
     chatAudio = o.optInt("chat_audio"), // 旧版对端不带，按 0
     planIslands = o.optInt("plan_islands"),
     planIslandChecks = o.optInt("plan_island_checks"),
+    protocolJournal = o.optInt("protocol_journal"), // 旧版对端不带，按 0
     skipped = o.optInt("skipped"),
   )
 

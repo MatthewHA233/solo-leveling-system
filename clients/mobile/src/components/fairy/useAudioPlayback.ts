@@ -8,14 +8,26 @@
 // （SyncClient.kt pullChatAudio，规则见 desktop chat_audio.rs）。文件还没到时
 // playAudioFile 会 reject。这不是错误，记下来后这条气泡就只显示提示，不再报错；
 // 原生层拉到新的录音文件（SolevupDbChanged 的 changed.chatAudio > 0）就把记下的清掉，可以再试。
+// 点播放时文件不在：先去已配对的设备取回（存储空间里清理过的也是这样取回来，规则见 android/.../storage/ChatMedia.kt），
+// 取回了接着放，取不回才提示「不在这台设备上」。
 // ══════════════════════════════════════════════
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { DeviceEventEmitter } from 'react-native'
+import { fetchBackChatMedia } from '../../lib/storage'
 import { playAudioFile, stopAudioPlayback } from '../../lib/voice/voice-native'
 
 export const AUDIO_NOT_ON_DEVICE = '这条语音不在这台设备上'
+export const AUDIO_FETCHING = '正在从别的设备取回…'
 export const AUDIO_PLAY_FAILED = '播放失败'
+
+/** 录音的相对路径「<会话 id>/<文件名>.wav」（取回用）；传进来的可能是绝对路径。形状同 SyncProtocol.isChatAudioPath */
+export function chatAudioKey(path: string): string | null {
+  const parts = path.replace(/\\/g, '/').split('/').filter(Boolean)
+  if (parts.length < 2) return null
+  const rel = `${parts[parts.length - 2]}/${parts[parts.length - 1]}`
+  return /^[A-Za-z0-9_-]+\/[0-9][A-Za-z0-9_+-]*\.wav$/.test(rel) ? rel : null
+}
 
 type Owner = object
 
@@ -75,7 +87,7 @@ export function useAudioPlayback(path: string | null | undefined): AudioPlayback
       (e: { changed?: { chatAudio?: number } } | null) => {
         if ((e?.changed?.chatAudio ?? 0) <= 0) return
         missingPaths.clear()
-        setProblem((prev) => (prev === AUDIO_NOT_ON_DEVICE ? null : prev))
+        setProblem((prev) => (prev?.startsWith(AUDIO_NOT_ON_DEVICE) ? null : prev))
       },
     )
     return () => {
@@ -90,18 +102,9 @@ export function useAudioPlayback(path: string | null | undefined): AudioPlayback
     }
   }, [owner])
 
-  const toggle = useCallback((pathOverride?: string) => {
-    if (activeOwner === owner) {
-      setActiveOwner(null)
-      setPlaying(false)
-      safeStop()
-      return
-    }
-    const target = pathOverride ?? path
-    if (!target || missingPaths.has(target)) {
-      setProblem(AUDIO_NOT_ON_DEVICE)
-      return
-    }
+  const fetching = useRef(false)
+
+  const start = useCallback((target: string, allowFetch: boolean) => {
     currentPath.current = target
     setProblem(null)
     setActiveOwner(owner)
@@ -115,9 +118,57 @@ export function useAudioPlayback(path: string | null | undefined): AudioPlayback
         if (notHere) missingPaths.add(target)
         if (activeOwner === owner) activeOwner = null
         setPlaying(false)
-        setProblem(notHere ? AUDIO_NOT_ON_DEVICE : AUDIO_PLAY_FAILED)
+        if (notHere && allowFetch) fetchBackThenPlay(target)
+        else setProblem(notHere ? AUDIO_NOT_ON_DEVICE : AUDIO_PLAY_FAILED)
       })
-  }, [owner, path])
+    // fetchBackThenPlay 和 start 互相调用，用函数声明提升
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [owner])
+
+  function fetchBackThenPlay(target: string) {
+    const key = chatAudioKey(target)
+    if (!key) {
+      setProblem(AUDIO_NOT_ON_DEVICE)
+      return
+    }
+    if (fetching.current) return
+    fetching.current = true
+    setProblem(AUDIO_FETCHING)
+    fetchBackChatMedia('audio', key)
+      .then((r) => {
+        fetching.current = false
+        if (r.ok) {
+          missingPaths.delete(target)
+          start(target, false)
+        } else {
+          setProblem(r.reason ? `${AUDIO_NOT_ON_DEVICE}（${r.reason}）` : AUDIO_NOT_ON_DEVICE)
+        }
+      })
+      .catch(() => {
+        fetching.current = false
+        setProblem(AUDIO_NOT_ON_DEVICE)
+      })
+  }
+
+  const toggle = useCallback((pathOverride?: string) => {
+    if (activeOwner === owner) {
+      setActiveOwner(null)
+      setPlaying(false)
+      safeStop()
+      return
+    }
+    const target = pathOverride ?? path
+    if (!target) {
+      setProblem(AUDIO_NOT_ON_DEVICE)
+      return
+    }
+    if (missingPaths.has(target)) {
+      fetchBackThenPlay(target)
+      return
+    }
+    start(target, true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [owner, path, start])
 
   return { playing, problem, toggle }
 }

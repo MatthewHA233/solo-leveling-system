@@ -52,6 +52,12 @@ export function chatImageUri(id: string): string {
   return dirUri ? `${dirUri}/${id}.jpg` : ''
 }
 
+/** 读回一张已经存好的图（base64）；没有这张或不在安卓上给 null */
+export async function readChatImage(id: string): Promise<string | null> {
+  if (!Native) return null
+  return Native.read(id)
+}
+
 /** 重新打开会话时读回最近的图片。读不到的（没同步过来、被清理）不放进结果 */
 export async function loadRestoredImages(
   msgs: readonly { readonly role: string; readonly content?: string | null }[],

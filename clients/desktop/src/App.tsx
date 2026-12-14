@@ -57,6 +57,7 @@ import {
   CHAT_IMAGES_UPDATED, chatImageUrl, initChatImages, loadRestoredImages, parseImageMarker, withImageMarker, type PendingImage,
 } from './lib/agent/chat-images'
 import { CHAT_AUDIO_UPDATED, chatAudioHere } from './lib/agent/chat-audio'
+import { CHAT_MEDIA_CLEARED, type ChatMediaClearedDetail } from './lib/storage-api'
 import type { Message } from './lib/llm/types'
 import type { ApiRequestSnapshot } from './lib/llm/api'
 
@@ -3481,6 +3482,27 @@ export default function App() {
     window.addEventListener(CHAT_AUDIO_UPDATED, onArrived)
     return () => window.removeEventListener(CHAT_AUDIO_UPDATED, onArrived)
   }, [attachArrivedAudio])
+
+  // ── 存储空间里清掉了录音：开着的会话里那几条气泡换成只显示文字（规则见 src-tauri/src/chat_media.rs）──
+  useEffect(() => {
+    const onCleared = (e: Event) => {
+      const { sessionIds, audio } = (e as CustomEvent<ChatMediaClearedDetail>).detail
+      if (!sessionIdRef.current || !sessionIds.includes(sessionIdRef.current)) return
+      // 播放地址是 convertFileSrc(<录音文件夹>/<相对路径>)，解码后看结尾
+      const gone = (url: string) => {
+        if (!audio) return true
+        let path = url
+        try { path = decodeURIComponent(url) } catch { /* 保持原样 */ }
+        path = path.replace(/\\/g, '/')
+        return audio.some((p) => path.endsWith(`/${p}`))
+      }
+      setChatMessages((prev) => (prev.some((m) => m.audioUrl && gone(m.audioUrl))
+        ? prev.map((m) => (m.audioUrl && gone(m.audioUrl) ? { ...m, audioUrl: undefined, durationMs: undefined, transcript: undefined } : m))
+        : prev))
+    }
+    window.addEventListener(CHAT_MEDIA_CLEARED, onCleared)
+    return () => window.removeEventListener(CHAT_MEDIA_CLEARED, onCleared)
+  }, [])
 
   useEffect(() => {
     chatSyncRef.current = () => {

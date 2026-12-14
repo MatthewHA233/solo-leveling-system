@@ -11,7 +11,7 @@ const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 
  * 2026-12-08 实测：有它时改一个字 22～30 毫秒（一帧只有 16 毫秒），去掉后 0.2 毫秒。
  * 表现是：凡是每帧改字的地方都卡（聊天栏流式出字、打字、缩放时的读数）。
  */
-const dropBlockNoteSuggestionRules = {
+export const dropBlockNoteSuggestionRules = {
   postcssPlugin: 'drop-blocknote-suggestion-rules',
   Rule(rule: { selector: string; remove: () => void }) {
     if (rule.selector.includes('.bn-suggestion-node') && rule.selector.includes(':has(')) rule.remove()

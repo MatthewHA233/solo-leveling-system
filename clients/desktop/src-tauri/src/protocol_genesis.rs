@@ -2,7 +2,7 @@
 // 协议志 · 开局：还没有任何协议时，AI 先问两份清单（最近最不如意的事 / 一直想做却没做成的事，各 1~10 条），
 //   照一遍（系统的回应）→ 以终为始（愿望金字塔）→ 未来年表 → 之后才长出每周的大石头和每天的协议
 //   一次开局存一份 JSON 文档（结构由前端定，见 components/protocol/genesis/genesis-model.ts），后端只管存取
-//   新表，不碰其他数据
+//   新表，不碰其他数据。跟着局域网同步走（protocol_sync.rs），按 id 合并、updated_at 新的赢；手机上存一份，还没有界面
 // ══════════════════════════════════════════════
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -71,7 +71,13 @@ impl Database {
         let id = match id {
             Some(id) => {
                 let n = conn
-                    .execute("UPDATE protocol_genesis SET doc = ?2, updated_at = ?3 WHERE id = ?1", params![id, text, now])
+                    .execute(
+                        &format!(
+                            "UPDATE protocol_genesis SET doc = ?2, updated_at = {} WHERE id = ?1",
+                            crate::protocol_sync::bumped("updated_at", "?3"),
+                        ),
+                        params![id, text, now],
+                    )
                     .map_err(|e| e.to_string())?;
                 if n == 0 {
                     return Err("找不到这次开局".into());

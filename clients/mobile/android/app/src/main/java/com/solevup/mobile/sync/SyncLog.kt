@@ -35,6 +35,7 @@ object SyncLog {
       "计划块" to r.plannedBlocks,
       "浮岛" to r.planIslands,
       "浮岛勾选" to r.planIslandChecks,
+      "协议志" to r.protocolJournal,
       "用量日志" to r.modelCallLog,
       "API key" to r.modelApiKeys,
       "免费额度" to r.modelFreeQuota,

@@ -9,7 +9,7 @@
 // ══════════════════════════════════════════════
 
 import { useEffect, useRef, useState, type DragEvent } from 'react'
-import { ArrowUpRight, ChevronDown, ChevronRight, CopyPlus, FilePlus2, FileText, FolderPlus, Hash, History, LayoutGrid, Network, Library, MessageSquareQuote, MoreHorizontal, PenLine, Pin, Plus, Search, Star, StarOff, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpRight, ChevronDown, CornerDownRight, ChevronRight, CopyPlus, FilePlus2, FileText, FolderPlus, GitCompareArrows, Hash, History, LayoutGrid, Network, Library, MessageSquareQuote, MoreHorizontal, PenLine, Pin, Plus, Search, Star, StarOff, Trash2, PanelLeft } from 'lucide-react'
 import PageIcon from './PageIcon'
 import type { NotePageKind, NotePageMeta } from '../../lib/notes-api'
 import Tooltip from '../Tooltip'
@@ -18,9 +18,11 @@ import { dropDraggedBlocksOnPage } from './notes-store'
 import MoveToPicker from './MoveToPicker'
 import { domainsByRecency, mapViewId, recentAnchors, type AnchorRefs } from './anchor-domains'
 import { TIMELINE_VIEW } from './AnchorTimelineView'
+import { CONFLICTS_VIEW, useUnresolvedConflictCount } from './ConflictsView'
 import { DOMAINS_VIEW } from './DomainView'
-import PopMenu from './PopMenu'
+import PopMenu, { type PopMenuEntry } from './PopMenu'
 import type { NoteTree } from './use-note-tree'
+import { keyHint, TOUCH_NOTES } from './touch-notes'
 
 /** 两个固定入口的选中值（和页面 id 放在同一个「当前选中」里，前面带 @ 不会和页面 id 撞） */
 export const THOUGHTS_VIEW = '@thoughts'
@@ -48,6 +50,8 @@ export interface NoteSidebarProps {
   readonly onOpenSearch: () => void
   readonly trashOpen: boolean
   readonly onToggleTrash: (anchor: HTMLElement) => void
+  /** 左栏是盖在正文上的抽屉时（手机里的窄屏）：顶上多一颗收起的键。电脑端不传 */
+  readonly onClose?: () => void
 }
 
 interface DropHint {
@@ -57,6 +61,7 @@ interface DropHint {
 
 export default function NoteSidebar(props: NoteSidebarProps) {
   const { tree, selectedId, expanded } = props
+  const conflictCount = useUnresolvedConflictCount()
   const [dragId, setDragId] = useState<string | null>(null)
   const [dropHint, setDropHint] = useState<DropHint | null>(null)
   const [renaming, setRenaming] = useState<string | null>(null)
@@ -64,6 +69,8 @@ export default function NoteSidebar(props: NoteSidebarProps) {
   const [menu, setMenu] = useState<{ page: NotePageMeta; anchor: HTMLElement; rowKey: string; asDomain: boolean } | null>(null)
   // 正在给哪个锚点挑「分身放到哪个锚点底下」
   const [aliasPick, setAliasPick] = useState<{ anchorId: string; rect: DOMRect } | null>(null)
+  // 手机上：正在给哪一页挑「移动到哪一页里面」（电脑上是拖行，手机上拖不了）
+  const [movePick, setMovePick] = useState<{ pageId: string; rect: DOMRect } | null>(null)
   const trashRef = useRef<HTMLButtonElement>(null)
   // 从正文里拖块（⋮⋮）悬停到的页面：松手 = 把块移到那一页
   const [blockDropId, setBlockDropId] = useState<string | null>(null)
@@ -121,6 +128,28 @@ export default function NoteSidebar(props: NoteSidebarProps) {
     if (!made) return
     props.onSelect(mapViewId(made.id))
     setRenaming(made.id)
+  }
+
+  /** 手机才有（电脑上拖行做这些）：上移、下移一位，移动到别的页里面，移到最外层 */
+  const touchMoveItems = (page: NotePageMeta, anchor: HTMLElement): PopMenuEntry[] => {
+    if (!TOUCH_NOTES) return []
+    const parentKey = page.parentId != null && tree.index.byId.has(page.parentId) ? page.parentId : null
+    // 和左栏里看到的同一列：最外层只算「页面」那一节里的
+    const siblings = (tree.index.children.get(parentKey) ?? []).filter((p) => parentKey != null || pageRoots.includes(p))
+    const at = siblings.findIndex((p) => p.id === page.id)
+    const prev = at > 0 ? siblings[at - 1] : undefined
+    const next = at >= 0 ? siblings[at + 1] : undefined
+    const go = (target: NotePageMeta | undefined, zone: DropZone) => {
+      const to = target ? resolveDrop(page.id, target, zone, tree.index) : null
+      if (to) void tree.move(page.id, to.parentId, to.index)
+    }
+    return [
+      'sep',
+      ...(prev ? [{ key: 'up', label: '上移一位', icon: ArrowUp, keepOpen: true, onSelect: () => go(prev, 'before') }] : []),
+      ...(next ? [{ key: 'down', label: '下移一位', icon: ArrowDown, keepOpen: true, onSelect: () => go(next, 'after') }] : []),
+      { key: 'move', label: '移动到…', icon: CornerDownRight, onSelect: () => setMovePick({ pageId: page.id, rect: anchor.getBoundingClientRect() }) },
+      ...(parentKey != null ? [{ key: 'top', label: '移到最外层', icon: ArrowUpRight, onSelect: () => { void tree.move(page.id, null, roots.filter((r) => r.id !== page.id).length) } }] : []),
+    ]
   }
 
   const onDragOverRow = (e: DragEvent<HTMLDivElement>, page: NotePageMeta) => {
@@ -260,6 +289,11 @@ export default function NoteSidebar(props: NoteSidebarProps) {
           <span style={{ flex: 1 }} />
           <span className="ti-keycap nt-keycap">Ctrl P</span>
         </button>
+        {props.onClose && (
+          <button type="button" className="nt-nav-key nt-side-close" onClick={props.onClose} aria-label="收起左栏">
+            <PanelLeft size={15} />
+          </button>
+        )}
       </div>
 
       <div className="nt-side-scroll"
@@ -317,7 +351,7 @@ export default function NoteSidebar(props: NoteSidebarProps) {
         {newestAnchors.length > 0 && <div className="nt-subsection">最近新建</div>}
         {newestAnchors.map((p) => renderRow(p, 0, false, true))}
         {!tree.loading && allDomains.length === 0 && newestAnchors.length === 0 && (
-          <div className="nt-side-empty">还没有锚点。在正文里选中一个词按 Ctrl+Shift+R</div>
+          <div className="nt-side-empty">还没有锚点。在正文里选中一个词{keyHint('按 Ctrl+Shift+R', '设成锚点')}</div>
         )}
 
         <div className="nt-section">
@@ -329,11 +363,12 @@ export default function NoteSidebar(props: NoteSidebarProps) {
             </button>
           </Tooltip>
         </div>
-        {/* 两张特殊的页面：永远排在「页面」最上面，不能拖、不能删、不能改名 */}
+        {/* 几张特殊的页面：永远排在「页面」最上面，不能拖、不能删、不能改名。同步冲突旁边的数字 = 还没处理的条数，没有就不显示 */}
         {([
           [THOUGHTS_VIEW, '想法卡片', <MessageSquareQuote key="i" size={14} />],
           [CONTEXTS_VIEW, '语境库·B站', <Library key="i" size={14} />],
           [DOCS_VIEW, '本地笔记', <Library key="i" size={14} />],
+          [CONFLICTS_VIEW, '同步冲突', <GitCompareArrows key="i" size={14} />],
         ] as const).map(([id, label, icon]) => (
           <div key={id} className="nt-row" data-selected={selectedId === id ? '1' : undefined}
             onClick={() => props.onSelect(id)}>
@@ -341,6 +376,7 @@ export default function NoteSidebar(props: NoteSidebarProps) {
               <span className="nt-caret-slot" />
               <span className="nt-row-icon">{icon}</span>
               <span className="nt-row-title">{label}</span>
+              {id === CONFLICTS_VIEW && conflictCount > 0 && <span className="nt-row-count">{conflictCount}</span>}
               <Tooltip content="特殊页面，固定在最上面">
                 <span className="nt-pin-mark"><Pin size={11} /></span>
               </Tooltip>
@@ -396,9 +432,26 @@ export default function NoteSidebar(props: NoteSidebarProps) {
               icon: CopyPlus,
               onSelect: () => setAliasPick({ anchorId: menu.page.id, rect: menu.anchor.getBoundingClientRect() }),
             }] : []),
+            ...(menu.rowKey.startsWith('fav:') ? [] : touchMoveItems(menu.page, menu.anchor)),
             'sep',
             { key: 'trash', label: '移到回收站', icon: Trash2, danger: true, onSelect: () => props.onTrash(menu.page.id) },
           ]}
+        />
+      )}
+      {movePick && (
+        <MoveToPicker
+          anchor={movePick.rect}
+          excludeId={movePick.pageId}
+          title="移到哪一页里面"
+          accept={(p) => p.kind !== 'alias' && resolveDrop(movePick.pageId, p, 'inside', tree.index) != null}
+          onPick={(nodeId) => {
+            const target = tree.index.byId.get(nodeId)
+            const to = target ? resolveDrop(movePick.pageId, target, 'inside', tree.index) : null
+            if (!to) return
+            props.onToggleExpand(nodeId, true)
+            void tree.move(movePick.pageId, to.parentId, to.index)
+          }}
+          onClose={() => setMovePick(null)}
         />
       )}
       {aliasPick && (

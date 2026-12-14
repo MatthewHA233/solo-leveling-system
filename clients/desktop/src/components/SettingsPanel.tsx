@@ -5,9 +5,8 @@
 
 import { useState, useCallback, useEffect } from 'react'
 import { createPortal } from 'react-dom'
-import { X, ChevronRight, ChevronUp, ChevronDown, Mic, Database, Bot, Eye, EyeOff, Copy, Check, Cpu, Camera, FolderOpen, RefreshCw, Trash2, Settings as SettingsIcon, Ban, Activity, Globe } from 'lucide-react'
+import { X, ChevronRight, ChevronUp, ChevronDown, Mic, HardDrive, Bot, Eye, EyeOff, Copy, Check, Cpu, Camera, FolderOpen, RefreshCw, Trash2, Settings as SettingsIcon, Ban, Activity, Globe } from 'lucide-react'
 import { invoke } from '@tauri-apps/api/core'
-import { open } from '@tauri-apps/plugin-dialog'
 import { theme, hud, tiSurface, tiInput, tiTitle, ti, tiKey } from '../theme'
 import { getFishApiKey, saveFishApiKey } from '../lib/model-audit'
 import { DEFAULT_CONFIG } from '../lib/agent/agent-config'
@@ -18,6 +17,7 @@ import Tooltip from './Tooltip'
 import HudSelect from './HudSelect'
 import { useConfirm } from '../hooks/useConfirm'
 import { fetchNetworkSettings, saveNetworkSettings } from '../lib/network-api'
+import StorageSettings from './settings/StorageSettings'
 
 interface Props {
   readonly open: boolean
@@ -26,11 +26,6 @@ interface Props {
   readonly config: AgentConfig
   readonly onUpdate: (updates: Partial<AgentConfig>) => void
   readonly onClose: () => void
-}
-
-interface DbInfo {
-  path: string
-  size: number
 }
 
 interface ScreenshotSettings {
@@ -113,10 +108,6 @@ export default function SettingsPanel({ open: isOpen, initialSection, initialSec
   const [dirty, setDirty] = useState(false)
   const [saved, setSaved] = useState(false)
 
-  // ── 数据库状态 ──
-  const [dbInfo, setDbInfo] = useState<DbInfo | null>(null)
-  const [migrating, setMigrating] = useState(false)
-
   // ── 图形偏好状态 ──
   const [gpuPref, setGpuPref] = useState<GpuPrefStatus | null>(null)
   const [gpuToggling, setGpuToggling] = useState(false)
@@ -150,7 +141,6 @@ export default function SettingsPanel({ open: isOpen, initialSection, initialSec
       setDraft(draftFromConfig(config))
       getFishApiKey().then((key) => { setFishKey(key ?? ''); setFishKeySaved(key ?? '') }).catch(console.error)
     }
-    invoke<DbInfo>('get_db_info').then(setDbInfo).catch(console.error)
     invoke<GpuPrefStatus>('get_gpu_pref_status').then(setGpuPref).catch(() => {})
     invoke<ScreenshotSettings>('get_screenshot_settings').then(setScreenshotDraft).catch(console.error)
     invoke<ScreenshotStorageInfo>('get_screenshot_storage_info').then(setScreenshotInfo).catch(console.error)
@@ -295,29 +285,6 @@ export default function SettingsPanel({ open: isOpen, initialSection, initialSec
     setSaved(true)
     setTimeout(() => setSaved(false), 2000)
   }, [draft, onUpdate, fishKey, fishKeySaved, notify])
-
-  const handleSelectDbPath = useCallback(async () => {
-    const selected = await open({
-      directory: true,
-      multiple: false,
-      title: '选择数据库存储位置',
-    })
-
-    if (selected && typeof selected === 'string') {
-      setMigrating(true)
-      try {
-        const newPath = await invoke<string>('migrate_database', { newPath: selected })
-        setDbInfo(prev => prev ? { ...prev, path: newPath } : null)
-        // 重新获取大小
-        const info = await invoke<DbInfo>('get_db_info')
-        setDbInfo(info)
-      } catch (e) {
-        console.error('迁移失败:', e)
-        notify('迁移失败', String(e))
-      }
-      setMigrating(false)
-    }
-  }, [])
 
   useEffect(() => {
     if (!isOpen) return
@@ -936,45 +903,9 @@ export default function SettingsPanel({ open: isOpen, initialSection, initialSec
         )}
 
 
-        {activeSection === 'database' && (
-        <Section title="数据库" icon={Database}>
-          <div style={{ fontSize: 12, color: theme.textSecondary, marginBottom: 8 }}>
-            本地 SQLite 存储，支持自定义位置
-          </div>
-
-          {dbInfo && (
-            <div style={{
-              background: 'rgba(0,0,0,0.2)',
-              boxShadow: 'inset 0 1px 4px rgba(0,0,0,0.85), inset 0 0 0 1px rgba(0,0,0,0.45), 0 1px 0 rgba(255,255,255,0.1)',
-              borderRadius: 6, padding: '8px 12px',
-              marginBottom: 8,
-            }}>
-              <div style={{ fontSize: 12, color: theme.textSecondary }}>
-                当前位置
-              </div>
-              <div style={{
-                fontSize: 11, color: theme.textPrimary,
-                fontFamily: theme.fontBody,
-                marginTop: 4,
-                wordBreak: 'break-all',
-              }}>
-                {dbInfo.path}
-              </div>
-              <div style={{
-                fontSize: 12, color: theme.electricBlue,
-                marginTop: 4,
-              }}>
-                文件大小: {formatBytes(dbInfo.size)}
-              </div>
-            </div>
-          )}
-
-          <MagneticButton
-            onClick={handleSelectDbPath}
-            disabled={migrating}
-          >
-            {migrating ? '迁移中...' : '更改存储位置'}
-          </MagneticButton>
+        {activeSection === 'storage' && (
+        <Section title="存储空间" icon={HardDrive}>
+          <StorageSettings />
         </Section>
         )}
         </div>
@@ -999,7 +930,7 @@ const SECTION_LIST: { id: string; label: string; icon: React.ElementType }[] = [
   { id: 'screenshot', label: '屏幕截图', icon: Camera },
   { id: 'ignore',     label: '忽略窗口', icon: Ban },
   ...(IS_WINDOWS ? [{ id: 'gpu', label: '图形性能', icon: Cpu }] : []),
-  { id: 'database',   label: '数据库',   icon: Database },
+  { id: 'storage',    label: '存储空间', icon: HardDrive },
 ]
 
 function SectionNavBtn({

@@ -7,8 +7,9 @@
 //         + 用哪个预设（preset_id）+ 锁屏时用哪个白名单预设（allow_preset_id）。
 //   协议的条文去调用监督规则（protocol_charter.rs 的 rule_ids），规则再调用预设。
 //   这里只管存；规则到点自己执行在 watch_schedule.rs（每隔一会儿算出此刻该管什么，开一局锁名单）。
-//   只在这台电脑上，不进同步。应用条目分平台（platform：windows / mac / android，不写 = windows，和浮岛的锁同一套）：
-//   电脑只执行自己平台的应用（watch_schedule.rs），手机经局域网读同一份单子、只执行 android 的应用
+//   两张单子跟着局域网同步走，手机上有一份自己的（规则见 protocol_sync.rs 文件头；手机端 solevupdb/ProtocolStore.kt）。
+//   应用条目分平台（platform：windows / mac / android，不写 = windows，和浮岛的锁同一套）：
+//   电脑只执行自己平台的应用（watch_schedule.rs），手机读本机那一份、只执行 android 的应用
 //   （clients/mobile/android/.../watch/）。label = 显示用的名字（安卓包名不好认），不参与匹配。网站、分类不分平台。
 //   端点（挂在 protocols_api.rs）：
 //     GET/POST /api/watch-presets，PATCH/DELETE /api/watch-presets/{id}，POST /api/watch-presets/{id}/clone
@@ -23,6 +24,7 @@ use uuid::Uuid;
 
 use crate::db::Database;
 use crate::protocol::fmt_time;
+use crate::protocol_sync::bumped;
 
 const NAME_MAX_CHARS: usize = 40;
 const LABEL_MAX_CHARS: usize = 60;
@@ -517,7 +519,10 @@ impl Database {
         };
         let json = serde_json::to_string(&entries).map_err(|e| e.to_string())?;
         conn.execute(
-            "UPDATE watch_presets SET name = ?2, mode = ?3, entries = ?4, updated_at = ?5 WHERE id = ?1",
+            &format!(
+                "UPDATE watch_presets SET name = ?2, mode = ?3, entries = ?4, updated_at = {} WHERE id = ?1",
+                bumped("updated_at", "?5"),
+            ),
             params![id, name, mode, json, now_text()],
         )
         .map_err(|e| e.to_string())?;
@@ -548,7 +553,10 @@ impl Database {
             return Err(format!("还有规则在用它：{}", users.join("、")));
         }
         conn.execute(
-            "UPDATE watch_presets SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+            &format!(
+                "UPDATE watch_presets SET deleted_at = ?2, updated_at = {} WHERE id = ?1 AND deleted_at IS NULL",
+                bumped("updated_at", "?2"),
+            ),
             params![id, now_text()],
         )
         .map_err(|e| e.to_string())?;
@@ -617,9 +625,12 @@ impl Database {
         }
         let recur_json = serde_json::to_string(&recur).map_err(|e| e.to_string())?;
         conn.execute(
-            "UPDATE watch_rules SET name = ?2, enabled = ?3, start_min = ?4, end_min = ?5, recur = ?6, strength = ?7,
-                 preset_id = ?8, allow_preset_id = ?9, updated_at = ?10
-             WHERE id = ?1",
+            &format!(
+                "UPDATE watch_rules SET name = ?2, enabled = ?3, start_min = ?4, end_min = ?5, recur = ?6, strength = ?7,
+                     preset_id = ?8, allow_preset_id = ?9, updated_at = {}
+                 WHERE id = ?1",
+                bumped("updated_at", "?10"),
+            ),
             params![id, name, enabled as i64, start_min, end_min, recur_json, strength, preset_id, allow_preset_id, now_text()],
         )
         .map_err(|e| e.to_string())?;
@@ -655,7 +666,10 @@ impl Database {
             return Err(format!("还有协议在调用它：{}", users.join("、")));
         }
         conn.execute(
-            "UPDATE watch_rules SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+            &format!(
+                "UPDATE watch_rules SET deleted_at = ?2, updated_at = {} WHERE id = ?1 AND deleted_at IS NULL",
+                bumped("updated_at", "?2"),
+            ),
             params![id, now_text()],
         )
         .map_err(|e| e.to_string())?;

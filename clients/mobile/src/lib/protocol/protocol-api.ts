@@ -2,8 +2,9 @@
 // 协议志 · 协议和「这一局」（对应 desktop lib/protocol-api.ts，后端 src-tauri/src/protocols_api.rs）
 //   协议现在只用名字，内容在章程里（protocol-charter-api.ts）。一局 = 电脑上正在执行的那份名单
 //   （手动开的、浮岛带的 island:<id>、监督规则开的 rule:<ids>）。
-//   差异：经局域网调电脑（protocol-call.ts）；事件走 DeviceEventEmitter；
-//   旧白名单锁的开局（/start）、灰色判断模型的配置手机端不做。
+//   差异：协议读写手机本机的协议志（原生 solevupdb/ProtocolStore.kt，跟着局域网同步和电脑互推，删协议的把关
+//   两端各一份），「这一局」、拦截记录、应用用时只在电脑上，经局域网调电脑（都走 protocol-call.ts）；
+//   事件走 DeviceEventEmitter；旧白名单锁的开局（/start）、灰色判断模型的配置手机端不做。
 // ══════════════════════════════════════════════
 
 import { DeviceEventEmitter } from 'react-native'

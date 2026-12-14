@@ -31,6 +31,7 @@ import { pageTitle, resolveDrop, subtreeIds, type DropZone } from './note-model'
 import PopMenu, { type PopMenuEntry } from './PopMenu'
 import type { NoteTree } from './use-note-tree'
 import { MAX_ZOOM, MIN_ZOOM, useMapStage } from './use-map-stage'
+import { keyHint, TOUCH_NOTES } from './touch-notes'
 
 /** 收起来的结点记在这台电脑上 */
 const COLLAPSED_KEY = 'notes.domain-map.collapsed'
@@ -386,7 +387,8 @@ export default function DomainView(props: DomainViewProps) {
       runOnMap(() => moveOutlineBlock(from, { anchorId: dstBlock.anchorId, beside: { blockId: dstBlock.blockId, place: zone } }))
     }
   }
-  const startDrag = (e: ReactPointerEvent<HTMLElement>, nid: string) => {
+  /** onHold：手机上按住结点不挪就松手（长按）时调，出这个结点的菜单 */
+  const startDrag = (e: ReactPointerEvent<HTMLElement>, nid: string, onHold?: () => void) => {
     const stageEl = stage.stageRef.current
     if (!stageEl || renaming || editingBlock || draft) return
     if ((e.target as HTMLElement).closest('input, textarea, .dm-fold, .dm-num')) return
@@ -395,7 +397,14 @@ export default function DomainView(props: DomainViewProps) {
       sourceNid: nid,
       canDrop: (target, zone) => canDropOn(nid, target, zone),
       onDrop: (target, zone) => { setSelected(nid); dropOn(nid, target, zone) },
+      onHold,
     })
+  }
+  /** 手机上：收起 / 展开这个结点底下的（电脑上是空格，或者点结点右边那个小圆） */
+  const foldItem = (id: string, below: number): PopMenuEntry[] => {
+    if (!TOUCH_NOTES || below === 0) return []
+    const folded = collapsed.has(id)
+    return [{ key: 'fold', label: folded ? `展开底下的 ${below} 项` : '收起底下的', icon: folded ? ChevronsUpDown : ChevronsDownUp, onSelect: () => toggleCollapsed(id) }]
   }
 
   const menuItems = (page: NotePageMeta, anchor: HTMLElement): PopMenuEntry[] => {
@@ -414,6 +423,9 @@ export default function DomainView(props: DomainViewProps) {
       ...(page.id !== domainId ? [{ key: 'map', label: '把它当根，看它的树状图', icon: Network, onSelect: () => props.onOpen(mapViewId(page.id)) }] : []),
       { key: 'rename', label: '重命名', icon: PenLine, onSelect: () => setRenaming(page.id) },
       { key: 'child', label: '新建下级锚点', icon: Plus, onSelect: () => { void addChild(page) } },
+      // 手机上没有键盘：回车（加同级）、空格（收起）也放进菜单
+      ...(TOUCH_NOTES && page.id !== domainId ? [{ key: 'sibling', label: '新建同级锚点', icon: CornerDownRight, onSelect: () => { void addSibling(page) } }] : []),
+      ...(page.id !== domainId ? foldItem(page.id, (tree.index.children.get(page.id) ?? []).length + (outlines.get(page.id) ?? []).length) : []),
       { key: 'move', label: '挪到别的锚点底下…', icon: FolderInput, onSelect: () => setPicking({ mode: 'move', pageId: page.id, rect: anchor.getBoundingClientRect() }) },
       { key: 'alias', label: '在别的锚点底下放一个分身…', icon: CopyPlus, onSelect: () => setPicking({ mode: 'alias', pageId: page.id, rect: anchor.getBoundingClientRect() }) },
       'sep',
@@ -435,6 +447,7 @@ export default function DomainView(props: DomainViewProps) {
         } },
       ]),
       { key: 'edit', label: '改字', hint: 'F2', icon: PenLine, onSelect: () => setEditingBlock(key) },
+      ...foldItem(key, node.kids.length),
       { key: 'open', label: '到锚点页里看这一块', hint: 'Ctrl+点击', icon: ArrowUpRight, onSelect: () => openNotePage(anchorId, node.id) },
       'sep',
       { key: 'remove', label: isTopic && node.kids.length > 0 ? '连同底下的一起删掉' : '删掉', hint: 'Delete', icon: Trash2, danger: true, onSelect: () => { setSelected(anchorId); runOnMap(() => removeOutlineBlock(anchorId, node.id)) } },
@@ -470,7 +483,11 @@ export default function DomainView(props: DomainViewProps) {
             data-yield-to={node.yields.length > 0 ? node.yields.join(',') : undefined}
             data-selected={selected === key ? '1' : undefined}
             style={isTopic ? undefined : { ['--cat' as string]: SENTENCE_CATEGORY_COLOR[asSentenceCategory(node.category)] }}
-            onPointerDown={(e) => { if (!e.ctrlKey && !e.metaKey) startDrag(e, key) }}
+            onPointerDown={(e) => {
+              if (e.ctrlKey || e.metaKey) return
+              const el = e.currentTarget
+              startDrag(e, key, () => { setSelected(key); setMenu({ block: { anchorId, node, key }, anchor: el }) })
+            }}
             onClick={(e) => {
               // Ctrl+点击：直接到锚点页里看这一块（菜单里「到锚点页里看这一块」的快捷键）
               if (e.ctrlKey || e.metaKey) { openNotePage(anchorId, node.id); return }
@@ -549,7 +566,11 @@ export default function DomainView(props: DomainViewProps) {
           data-root={isRoot ? '1' : undefined}
           data-has-kids={kids.length + own.length > 0 ? '1' : undefined}
           data-selected={selected === page.id ? '1' : undefined}
-          onPointerDown={isRoot ? undefined : (e) => { if (!e.ctrlKey && !e.metaKey) startDrag(e, page.id) }}
+          onPointerDown={isRoot ? undefined : (e) => {
+            if (e.ctrlKey || e.metaKey) return
+            const el = e.currentTarget
+            startDrag(e, page.id, () => { setSelected(page.id); setMenu({ page, anchor: el }) })
+          }}
           onClick={(e) => {
             // Ctrl+点击：直接打开这个锚点的页面（分身打开它指向的那个）
             if ((e.ctrlKey || e.metaKey) && shown.kind === 'anchor') { props.onOpen(shown.id); return }
@@ -692,7 +713,12 @@ export default function DomainView(props: DomainViewProps) {
             </div>
           </>,
         )}
-        <div className="dm-hint" data-tip="锚点：Tab 加下一级，回车加同级，Q 问一个问题，M 看哪里提到了它。问题：Tab 拆细，回车写一句。都能：双击改字，Delete 删掉，方向键走动，空格收起。拖空白处挪画布，Ctrl + 滚轮缩放。">Tab 下级 · 回车 同级 · Q 提问 · M 提到 · 双击改字</div>
+        {TOUCH_NOTES ? (
+          // 手机：没有键盘和滚轮，说的是手指怎么用
+          <div className="dm-hint" data-touch="1">点结点选中 · 长按出菜单 · 按住拖动挪位置 · 两指缩放</div>
+        ) : (
+          <div className="dm-hint" data-tip="锚点：Tab 加下一级，回车加同级，Q 问一个问题，M 看哪里提到了它。问题：Tab 拆细，回车写一句。都能：双击改字，Delete 删掉，方向键走动，空格收起。拖空白处挪画布，Ctrl + 滚轮缩放。">Tab 下级 · 回车 同级 · Q 提问 · M 提到 · 双击改字</div>
+        )}
         {mapError && <div className="nt-float-error">{mapError}</div>}
         <div className="dm-work">
         <div className="dm-canvas" ref={canvasRef} tabIndex={0} onKeyDown={onCanvasKey} onPointerDown={stage.onPanStart}
@@ -852,7 +878,7 @@ export default function DomainView(props: DomainViewProps) {
           )
         })}
         {domains.length === 0 && loose.length === 0 && (
-          <div className="nt-thoughts-empty">还没有锚点。新建一个领域，或者在正文里选中一个词按 Ctrl+Shift+R。</div>
+          <div className="nt-thoughts-empty">还没有锚点。新建一个领域，或者在正文里选中一个词{keyHint('按 Ctrl+Shift+R', '设成锚点')}。</div>
         )}
       </div>
       {overlays}

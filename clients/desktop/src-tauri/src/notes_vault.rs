@@ -627,7 +627,9 @@ fn ingest_file(conn: &Connection, page_id: Option<&str>, source_id: &str, file: 
                 index::sync_page_index(&tx, id, &mut content, now)?;
                 let raw = content.to_string();
                 tx.execute(
-                    "UPDATE note_pages SET title = ?, content = ?, content_text = ?, blocks_stamp = ?, updated_at = ? WHERE id = ?",
+                    // updated_at 同一秒也往后挪一秒（同 notes.rs update_page_locked）：版本守卫靠它认出这次重读
+                    "UPDATE note_pages SET title = ?1, content = ?2, content_text = ?3, blocks_stamp = ?4,
+                     updated_at = CASE WHEN updated_at >= ?5 THEN datetime(updated_at, '+1 second') ELSE ?5 END WHERE id = ?6",
                     params![&title, &raw, &content_text, index::content_stamp(&raw), now, id],
                 ).map_err(err)?;
             }
@@ -1800,7 +1802,7 @@ mod tests {
         let (f, page_id) = writer(DOC_W);
         // 不是文件页：没有 vault 这回事
         let other = block_on(f.db.notes_create_page(crate::notes::CreateNotePageRequest {
-            parent_id: None, title: Some("灯塔守则".into()), icon: None, kind: None, alias_of: None,
+            id: None, parent_id: None, title: Some("灯塔守则".into()), icon: None, kind: None, alias_of: None,
         })).unwrap();
         assert_eq!(save(&f, &other.id, vec![paragraph("随便写点")]), None);
 

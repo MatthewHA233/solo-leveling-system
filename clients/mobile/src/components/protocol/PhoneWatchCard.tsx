@@ -4,7 +4,7 @@
 //   一张小卡：
 //     总开关「在这台手机上执行」（默认关，打开前先确认一次）；
 //     关着只显示开关和说明；开着显示此刻在管哪几条、今天拦了几次、最近一次拦下了什么、
-//     规则多久前从电脑拉到；无障碍没开时提示去开（拦截靠感知层那个无障碍服务）。
+//     规则多久前从本机协议志读到（和电脑互相同步）；无障碍没开时提示去开（拦截靠感知层那个无障碍服务）。
 //   原生模块还没装进 APK（available=false）时只写一句这个版本还不能在手机上执行。
 //   状态靠原生广播 + 回到前台时重读（从系统设置开完无障碍回来要马上看到）。
 // ══════════════════════════════════════════════
@@ -143,8 +143,8 @@ export default function PhoneWatchCard() {
           </View>
 
           <Text style={protocolStyles.hint}>
-            {status.snapshotAt ? `规则 ${agoText(status.snapshotAt, now)}从电脑拉到` : '还没从电脑拉到过规则'}
-            {status.snapshotError ? `；上次没拉到（${status.snapshotError}），照最后一份执行` : ''}
+            {status.snapshotAt ? `规则 ${agoText(status.snapshotAt, now)}从本机协议志读到` : '还没读到过规则'}
+            {status.snapshotError ? `；上次没读到（${status.snapshotError}），照最后一份执行` : ''}
           </Text>
         </View>
       )}

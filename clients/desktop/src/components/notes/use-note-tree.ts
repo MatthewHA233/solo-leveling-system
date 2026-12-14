@@ -93,17 +93,17 @@ export function useNoteTree(): NoteTree {
 
   const rename = useCallback<NoteTree['rename']>(async (id, title) => {
     patchLocal(id, { title })
-    await commit(() => updateNotePage(id, { title }))
+    await commit(async () => { await updateNotePage(id, { title }) })
   }, [commit, patchLocal])
 
   const setIcon = useCallback<NoteTree['setIcon']>(async (id, icon) => {
     patchLocal(id, { icon })
-    await commit(() => updateNotePage(id, { icon: icon ?? '' }))
+    await commit(async () => { await updateNotePage(id, { icon: icon ?? '' }) })
   }, [commit, patchLocal])
 
   const setFavorite = useCallback<NoteTree['setFavorite']>(async (id, favorite) => {
     patchLocal(id, { favorite })
-    await commit(() => updateNotePage(id, { favorite }))
+    await commit(async () => { await updateNotePage(id, { favorite }) })
   }, [commit, patchLocal])
 
   const move = useCallback<NoteTree['move']>(async (id, parentId, at) => {

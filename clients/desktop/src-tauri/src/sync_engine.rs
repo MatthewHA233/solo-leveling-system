@@ -14,6 +14,11 @@
 //     不拉、不发界面事件
 //   · 聊天一有写入（note_chat_change）：攒 CHAT_PUSH_DEBOUNCE 后把聊天推游标（chat_sync_cursor.push_seq）之后的页
 //     直接 POST 给对端的 /api/sync/chat；对端收到消息马上回头拉图片文件和录音文件（pull_chat_files_from）
+//   · 笔记一有写入（note_notes_change，api.rs 的钩子调）：攒 NOTES_PUSH_DEBOUNCE，把这一批改了哪几页
+//     POST 给各台已链接设备的 /api/sync/notes-changed（{ page_ids }，空 = 说不准是哪几页）。只是通知：
+//     笔记不在同步协议里，手机收到后自己经 /api/notes/* 来拉。对端不在线就算了（手机回前台还会自己对一遍），
+//     NOTES_RETRY_AFTER 之内不再敲它；旧版对端没有这个接口，回什么都不管。规则两端各有一份
+//     （手机端 SyncHttpServer.kt handleNotesChanged），改要同时改
 // ══════════════════════════════════════════════
 
 use crate::db::{ChatSyncImportResult, ChatSyncPage, Database, LinkedDevice, SyncExport, SyncImportResult};
@@ -255,6 +260,94 @@ async fn push_local_changes(db: &Arc<Database>, data: bool, chat: bool) {
     }
 }
 
+// ── 笔记写入后通知手机（规则见文件头） ──
+
+/// 笔记写入后攒这么久再通知（编辑器连着存好几下）
+const NOTES_PUSH_DEBOUNCE: Duration = Duration::from_millis(300);
+const NOTES_PUSH_TIMEOUT: Duration = Duration::from_secs(3);
+/// 通知失败（对端不在线）后隔这么久再敲它
+const NOTES_RETRY_AFTER: Duration = Duration::from_secs(15);
+/// 一批最多带几页，再多就说「不知道哪几页」，让手机整份对一遍
+const NOTES_MAX_IDS: usize = 200;
+
+#[derive(Default)]
+struct NotesPending {
+    /// 有改动但说不准是哪几页
+    unknown: bool,
+    ids: Vec<String>,
+}
+
+fn notes_pending() -> &'static std::sync::Mutex<NotesPending> {
+    static M: OnceLock<std::sync::Mutex<NotesPending>> = OnceLock::new();
+    M.get_or_init(|| std::sync::Mutex::new(NotesPending::default()))
+}
+
+fn notes_change() -> &'static tokio::sync::Notify {
+    static N: OnceLock<tokio::sync::Notify> = OnceLock::new();
+    N.get_or_init(tokio::sync::Notify::new)
+}
+
+fn notes_failures() -> &'static std::sync::Mutex<HashMap<String, Instant>> {
+    static M: OnceLock<std::sync::Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    M.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+/// 本机笔记刚被改过：page_id = 改了哪一页，None = 说不准是哪几页
+pub fn note_notes_change(page_id: Option<String>) {
+    {
+        let mut p = notes_pending().lock().unwrap_or_else(|e| e.into_inner());
+        match page_id {
+            Some(id) if !p.ids.contains(&id) => p.ids.push(id),
+            Some(_) => {}
+            None => p.unknown = true,
+        }
+    }
+    notes_change().notify_one();
+}
+
+/// 这一批要发出去的页 id；空 = 说不准是哪几页。None = 没有要发的
+fn take_notes_pending() -> Option<Vec<String>> {
+    let mut p = notes_pending().lock().unwrap_or_else(|e| e.into_inner());
+    let taken = std::mem::take(&mut *p);
+    if !taken.unknown && taken.ids.is_empty() {
+        return None;
+    }
+    Some(if taken.unknown || taken.ids.len() > NOTES_MAX_IDS { Vec::new() } else { taken.ids })
+}
+
+/// 常驻任务：笔记一有写入就通知各台已链接设备
+pub fn spawn_notes_notifier(db: Arc<Database>) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            notes_change().notified().await;
+            tokio::time::sleep(NOTES_PUSH_DEBOUNCE).await;
+            let Some(page_ids) = take_notes_pending() else { continue };
+            push_notes_changed(&db, page_ids).await;
+        }
+    });
+}
+
+async fn push_notes_changed(db: &Arc<Database>, page_ids: Vec<String>) {
+    let Ok(links) = db.list_linked_devices().await else { return };
+    let body = serde_json::json!({ "page_ids": page_ids });
+    for link in links {
+        if lock_map(notes_failures()).get(&link.device_id).is_some_and(|at| at.elapsed() < NOTES_RETRY_AFTER) {
+            continue;
+        }
+        let Ok(client) = authed_client(&link.auth_token) else { continue };
+        let url = format!("{}/api/sync/notes-changed", normalize_base(&link.last_base));
+        match client.post(&url).timeout(NOTES_PUSH_TIMEOUT).json(&body).send().await {
+            Ok(_) => {
+                lock_map(notes_failures()).remove(&link.device_id);
+            }
+            Err(e) => {
+                lock_map(notes_failures()).insert(link.device_id.clone(), Instant::now());
+                log::debug!("[SyncEngine] 笔记变动没通知到 {}：{}", link.alias, e);
+            }
+        }
+    }
+}
+
 /// 把聊天推游标之后的页推给一台对端；返回对端采用的（会话数, 消息数）。地址用上次验证过的 last_base
 async fn push_chat_to(db: &Arc<Database>, link: &LinkedDevice) -> Result<(usize, usize), String> {
     let client = authed_client(&link.auth_token)?;
@@ -307,7 +400,7 @@ async fn push_changes_to(db: &Arc<Database>, link: &LinkedDevice) -> Result<Opti
     db.save_sync_cursor(&link.device_id, None, Some(&exported_at), None).await?;
     let applied = resp.data.map(|r| {
         r.activity_categories + r.activity_tags + r.activity_blocks + r.plan_nodes + r.planned_blocks
-            + r.plan_islands + r.plan_island_checks
+            + r.plan_islands + r.plan_island_checks + r.protocol_journal
     }).unwrap_or(0);
     Ok(Some(applied))
 }
@@ -544,6 +637,9 @@ async fn pull_chat_audio(db: &Database, client: &reqwest::Client, base: &str, pe
             return 0;
         }
     };
+    // 主人在这台设备上清理掉的不拉回来（规则见 chat_media.rs）
+    let cleared = db.chat_media_cleared(crate::chat_media::KIND_AUDIO).await.unwrap_or_default();
+    let paths = crate::chat_media::skip_cleared(paths, &cleared);
     let root = crate::audio_root();
     let mut pulled = 0;
     let mut tried = 0;
@@ -605,6 +701,9 @@ async fn pull_chat_images(db: &Database, client: &reqwest::Client, base: &str, p
             return 0;
         }
     };
+    // 主人在这台设备上清理掉的不拉回来（规则见 chat_media.rs）
+    let cleared = db.chat_media_cleared(crate::chat_media::KIND_IMAGE).await.unwrap_or_default();
+    let ids = crate::chat_media::skip_cleared(ids, &cleared);
     let dir = crate::chat_image_root();
     let mut pulled = 0;
     let mut tried = 0;
@@ -653,6 +752,41 @@ fn save_pulled_image(dir: &std::path::Path, id: &str, bytes: &[u8]) -> Result<()
         e.to_string()
     })
 }
+
+/// 点占位取回一个文件（chat_media.rs fetch_back_chat_media）：挨个问已链接的设备，谁有就从谁那里拉。
+/// Ok(true) 拉到了；Ok(false) 问到的设备都没有；Err 一台都连不上 / 没有链接的设备
+pub async fn fetch_chat_media_from_peers(db: &Database, kind: &str, key: &str) -> Result<bool, String> {
+    let links = db.list_linked_devices().await?;
+    if links.is_empty() {
+        return Err("还没有配对的设备".to_string());
+    }
+    let mut reached = false;
+    for link in links {
+        let Ok(client) = authed_client(&link.auth_token) else { continue };
+        let base = normalize_base(&link.last_base);
+        let fetched = if kind == crate::chat_media::KIND_IMAGE {
+            tokio::time::timeout(FETCH_BACK_TIMEOUT, fetch_chat_image(&client, &base, key)).await
+        } else {
+            tokio::time::timeout(FETCH_BACK_TIMEOUT, fetch_chat_audio(&client, &base, key)).await
+        };
+        match fetched {
+            Ok(Ok(Some(bytes))) => {
+                if kind == crate::chat_media::KIND_IMAGE {
+                    save_pulled_image(&crate::chat_image_root(), key, &bytes)?;
+                } else {
+                    crate::chat_audio::save_pulled(&crate::audio_root(), key, &bytes)?;
+                }
+                return Ok(true);
+            }
+            Ok(Ok(None)) => reached = true,
+            Ok(Err(e)) => log::info!("[SyncEngine] 取回文件没连上 {}：{}", link.alias, e),
+            Err(_) => log::info!("[SyncEngine] 取回文件超时 {}", link.alias),
+        }
+    }
+    if reached { Ok(false) } else { Err("连不上别的设备".to_string()) }
+}
+
+const FETCH_BACK_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// 旧版对端没有 /api/sync/chat：游标不前进，等它升级后补齐
 async fn sync_chat(

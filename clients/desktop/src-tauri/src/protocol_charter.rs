@@ -8,6 +8,8 @@
 //   磨合期：第一次写下条文起 3 天，随便改。过了以后条文、期限、循环只能经 Fairy 改，并且要写下理由。
 //   每次改动留一版（protocol_charter_versions），能翻回去看哪天改了什么。
 //   章程和协议本身（protocols 表：名字、白名单、强度）分开存：这里的字不参与拦截，只有来源愿景会在协议没写用意时顶上去。
+//   章程和各版跟着局域网同步走，手机上有一份自己的（规则见 protocol_sync.rs 文件头）；磨合期的把关手机端照搬了一份
+//   （solevupdb/ProtocolStore.kt charterSave），改规则要同时改两端。
 // ══════════════════════════════════════════════
 
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime};
@@ -154,7 +156,8 @@ pub(crate) fn init_charter_tables(conn: &Connection) -> Result<(), String> {
             at TEXT NOT NULL,
             via TEXT NOT NULL DEFAULT 'owner',
             reason TEXT NOT NULL DEFAULT '',
-            charter TEXT NOT NULL
+            charter TEXT NOT NULL,
+            uid TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_protocol_charter_versions ON protocol_charter_versions(protocol_id, id);
     "#).map_err(|e| format!("创建协议章程表失败: {}", e))
@@ -492,20 +495,26 @@ impl Database {
         let json = serde_json::to_string(&next).map_err(|e| e.to_string())?;
 
         let tx = conn.transaction().map_err(|e| e.to_string())?;
+        // updated_at 同一秒改两次也往后挪（跟着局域网同步，规则见 protocol_sync.rs）
         tx.execute(
-            "INSERT INTO protocol_charters (protocol_id, charter, since, updated_at) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(protocol_id) DO UPDATE SET charter = excluded.charter, since = excluded.since, updated_at = excluded.updated_at",
+            &format!(
+                "INSERT INTO protocol_charters (protocol_id, charter, since, updated_at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(protocol_id) DO UPDATE SET charter = excluded.charter, since = excluded.since,
+                     updated_at = {}",
+                crate::protocol_sync::bumped("protocol_charters.updated_at", "excluded.updated_at"),
+            ),
             params![protocol_id, json, since, ts],
         )
         .map_err(|e| e.to_string())?;
+        // 每版一个 uid：两台设备上的各版按它去重
         tx.execute(
-            "INSERT INTO protocol_charter_versions (protocol_id, at, via, reason, charter) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![protocol_id, ts, via, reason, json],
+            "INSERT INTO protocol_charter_versions (protocol_id, at, via, reason, charter, uid) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![protocol_id, ts, via, reason, json, Uuid::new_v4().to_string()],
         )
         .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
 
-        Ok(view(protocol_id, Some(Stored { charter: next, since, updated_at: ts }), now))
+        Ok(view(protocol_id, load(&conn, protocol_id)?, now))
     }
 
     /// 各版章程，最近的在前
@@ -514,7 +523,7 @@ impl Database {
         let mut stmt = conn
             .prepare(
                 "SELECT id, at, via, reason, charter FROM protocol_charter_versions
-                 WHERE protocol_id = ?1 ORDER BY id DESC LIMIT ?2",
+                 WHERE protocol_id = ?1 ORDER BY at DESC, id DESC LIMIT ?2",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt

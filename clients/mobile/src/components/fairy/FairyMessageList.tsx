@@ -15,7 +15,7 @@
 // 列表高度变化走 onLayout，贴底状态下自动回到底部。
 // ══════════════════════════════════════════════
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Animated,
   Pressable,
@@ -29,6 +29,7 @@ import {
 } from 'react-native'
 import { alpha, theme } from '../../theme'
 import type { ApiRequestSnapshot } from '../../lib/llm/api'
+import { retryRowId } from '../../lib/agent/chat-retry'
 import FairyBubble from './FairyBubble'
 import MessageActionSheet from './MessageActionSheet'
 import TypingDots from './TypingDots'
@@ -66,6 +67,10 @@ export interface FairyMessageListProps {
   readonly gutter?: number
   readonly onDebug: (snapshots: readonly ApiRequestSnapshot[]) => void
   readonly onOmniDebug: (info: OmniDebugInfo) => void
+  /** 长按主人那句的「重新发送」 */
+  readonly onResend?: (messageId: string) => void
+  /** 报错那一行的「重试」 */
+  readonly onRetry?: () => void
 }
 
 export default function FairyMessageList({
@@ -78,6 +83,8 @@ export default function FairyMessageList({
   gutter = 14,
   onDebug,
   onOmniDebug,
+  onResend,
+  onRetry,
 }: FairyMessageListProps) {
   const scrollRef = useRef<ScrollView>(null)
   const stuck = useRef(true)
@@ -91,6 +98,8 @@ export default function FairyMessageList({
 
   const [visibleCount, setVisibleCount] = useState(PAGE)
   const [actionMessage, setActionMessage] = useState<FairyMessage | null>(null)
+  // 「重试」只挂在 Fairy 最后一次回话之后的最后一个报错行上（chat-retry.ts）
+  const retryId = useMemo(() => retryRowId(messages), [messages])
   const [flashId, setFlashId] = useState<string | null>(null)
   const flash = useRef(new Animated.Value(0)).current
 
@@ -301,6 +310,8 @@ export default function FairyMessageList({
               onOmniDebug={onOmniDebug}
               onLongPress={setActionMessage}
               onJump={startJump}
+              // Fairy 正在回话时不给重试：这时点下去会和正在跑的那一轮抢
+              onRetry={onRetry && !isProcessing && msg.id === retryId ? onRetry : undefined}
             />
             {flashId === msg.id && (
               <Animated.View pointerEvents="none" style={[styles.flash, { opacity: flash }]} />
@@ -318,6 +329,8 @@ export default function FairyMessageList({
         onClose={closeActions}
         onDebug={onDebug}
         onOmniDebug={onOmniDebug}
+        // Fairy 正在回话时不给重发：这时点下去会把同一句话排进队里再说一遍
+        onResend={onResend && !isProcessing ? onResend : undefined}
       />
     </>
   )
