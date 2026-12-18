@@ -353,15 +353,14 @@ export default function DomainView(props: DomainViewProps) {
       if (target.kind === 'alias' && zone === 'inside') return false
       return resolveDrop(sourceNid, target, zone, tree.index) != null
     }
-    // 拖的是问题 / 句子：只在它自己那个锚点里挪（主人定的，2026-12-09）
-    //   句子：可以排到这个锚点里任何问题、句子的前后，也可以挂到某个问题底下；
+    // 拖的是问题 / 句子：可以挪到别的锚点里（2026-12-15 主人要的，12-09 定的是只在自己那个锚点里挪）
+    //   句子：可以排到任何问题、句子的前后，也可以挂到某个问题底下；
     //   问题：只和问题打交道 —— 排到别的问题前后，或者挂到别的问题底下（拆细的那一层）。
-    //   拖到这个锚点自己身上 = 挪到最外层的最后。
-    if (!dstBlock) return zone === 'inside' && targetNid === srcBlock.anchorId
-    if (dstBlock.anchorId !== srcBlock.anchorId) return false
-    const list = outlines.get(srcBlock.anchorId) ?? []
-    const moving = findOutline(list, srcBlock.blockId)
-    const node = findOutline(list, dstBlock.blockId)
+    //   拖到一个锚点身上 = 挪到它最外层的最后（分身不接：它只是目录里的一格，不是那个锚点的页面）。
+    //   挪到别的锚点时，原文里点到这几句的标记跟着改指过去（anchor-outline.ts moveOutlineBlock）。
+    if (!dstBlock) return zone === 'inside' && tree.index.byId.get(targetNid)?.kind === 'anchor'
+    const moving = findOutline(outlines.get(srcBlock.anchorId) ?? [], srcBlock.blockId)
+    const node = findOutline(outlines.get(dstBlock.anchorId) ?? [], dstBlock.blockId)
     if (!moving || !node) return false
     if (moving.kind === 'topic' && node.kind !== 'topic') return false
     // 只有问题底下能挂东西

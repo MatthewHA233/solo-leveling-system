@@ -5,6 +5,7 @@
 
 import { fetchNotePage } from '../../lib/notes-api'
 import { announceIndexChanged, flushOpenPage } from './notes-store'
+import { repointSentenceRefs } from './anchor-ref-repoint'
 import { baseOf, saveEdited, type PageBase } from './page-sync'
 
 export type OutlineKind = 'topic' | 'sentence'
@@ -160,6 +161,7 @@ function insertBeside(blocks: readonly Block[], refId: string, added: Block, pla
  * 挪一个话题 / 一条锚点句（连同它底下的）：可以在同一个锚点里换位置，也可以挪到别的锚点里。
  * to.beside 给了就排到那一块的前面 / 后面；否则挂到 to.parent 那一块底下的最后；都没给就放在那个锚点的最后。
  * 挪到别的锚点时先存目标那一页、再存原来那一页：中途断了最多是两边各有一份，不会丢。
+ * 挪到别的锚点以后，原文里点到挪走的这几句的标记跟着改指新锚点（anchor-ref-repoint.ts），句子 id 不变。
  * （锚点句的各版记在原来那一页名下，挪到别的锚点后，它以前的版本在锚点回溯里仍算在原来的锚点上。）
  */
 export async function moveOutlineBlock(
@@ -180,7 +182,15 @@ export async function moveOutlineBlock(
   else next = { blocks: [...into, block], hit: true }
   if (!next.hit) throw new Error('要挪过去的地方已经不在了')
   await saveBlocks(to.anchorId, target.base, next.blocks)
-  if (!same) await saveBlocks(from.anchorId, source.base, without.blocks)
+  if (same) return
+  await saveBlocks(from.anchorId, source.base, without.blocks)
+  await repointSentenceRefs(from.anchorId, to.anchorId, sentenceIdsIn(block))
+}
+
+/** 一块连同它底下挂着的里面，所有锚点句的块 id（挪一个问题时，问题底下的句子一起算） */
+function sentenceIdsIn(block: Block): string[] {
+  const own = block.type === BLOCK_TYPE.sentence && block.id ? [block.id] : []
+  return [...own, ...(block.children ?? []).flatMap(sentenceIdsIn)]
 }
 
 export function countOutline(nodes: readonly OutlineNode[]): number {
