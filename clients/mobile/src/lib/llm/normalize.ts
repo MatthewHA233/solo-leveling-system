@@ -153,6 +153,11 @@ export function hideImagesFromModel(messages: Message[]): Message[] {
     if (m.type !== 'user' || typeof m.message.content === 'string') return m
     const count = m.message.content.filter((b) => b.type === 'image').length
     if (count === 0) return m
+    if (m.toolUseResult !== undefined) {
+      // 工具截给模型看的图：拿掉，结果后面写一句
+      const result = `${m.toolUseResult}\n（附的 ${count} 张画面当前模型看不了）`
+      return { ...m, message: { ...m.message, content: result }, toolUseResult: result }
+    }
     const note = `（主人发过 ${count} 张图片，当前模型看不了）`
     const rest = m.message.content.filter((b) => b.type !== 'image')
     return { ...m, message: { ...m.message, content: [{ type: 'text', text: note }, ...rest] } }

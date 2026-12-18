@@ -16,7 +16,8 @@ import { isAnthropicModel, streamAnthropic } from './anthropic-stream'
 import { isGeminiModel, streamGemini } from './gemini-stream'
 import { hideImagesFromModel, normalizeMessagesForAPI } from './normalize'
 import { logModelUsage, type DashScopeUsage, type ModelCallLog } from './model-usage'
-import type { Message, UserMessage, AssistantMessage, ContentBlock, ToolDefinition } from './types'
+import { toolResultImages } from './types'
+import type { Message, UserMessage, AssistantMessage, ContentBlock, ImageBlock, ToolDefinition } from './types'
 
 export type { DashScopeUsage, ModelCallLog } from './model-usage'
 
@@ -182,7 +183,23 @@ function messagesToOpenAI(
     result.push({ role: 'system', content: systemPrompt })
   }
 
+  // 工具结果（role:'tool'）只能是文字：这一批工具结果带的图先攒着，结果都放完了另起一条 user 消息带上
+  let toolImages: ImageBlock[] = []
+  const flushToolImages = () => {
+    if (toolImages.length === 0) return
+    result.push({
+      role: 'user',
+      content: [
+        { type: 'text', text: `（上面的工具结果附了 ${toolImages.length} 张画面，按结果里列的先后排）` },
+        ...toolImages.map((b): OpenAIContentPart => ({ type: 'image_url', image_url: { url: `data:${b.mediaType};base64,${b.data}` } })),
+      ],
+    })
+    toolImages = []
+  }
+
   for (const m of messages) {
+    if (m.type === 'user' && m.toolUseResult !== undefined) toolImages.push(...toolResultImages(m))
+    else flushToolImages()
     if (m.type === 'user') {
       const converted = userMessageToOpenAI(m)
       if (Array.isArray(converted)) {
@@ -194,6 +211,7 @@ function messagesToOpenAI(
       result.push(assistantMessageToOpenAI(m))
     }
   }
+  flushToolImages()
 
   return result
 }

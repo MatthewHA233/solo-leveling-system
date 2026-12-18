@@ -41,6 +41,7 @@ const TOOL_LABELS: Record<string, string> = {
   FindVideoTranscript: '找视频转录',
   TranscribeVideos: '下载并转录视频',
   TranscribeProgress: '看转录进度',
+  GetVideoFrames: '看视频画面',
   GetAppUsageByDay: '查某天的应用使用',
   ClassifyApps: '给应用分类',
   SearchNotes: '搜笔记',

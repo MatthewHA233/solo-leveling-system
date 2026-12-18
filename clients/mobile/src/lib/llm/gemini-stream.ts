@@ -16,6 +16,7 @@ import { logModelUsage } from './model-usage'
 import { isSolevupDbAvailable, solevupGetActiveModelApiKey } from '../solevupdb'
 import type { ModelApiKeyInfo } from '../solevupdb'
 import type { ApiStreamChunk, QueryOptions } from './api'
+import { toolResultImages } from './types'
 import type { AssistantMessage, ContentBlock, Message, UserMessage } from './types'
 
 const PROVIDER_GOOGLE = 'google'
@@ -46,7 +47,15 @@ type GeminiPart =
   | { text: string }
   | { inlineData: { mimeType: string; data: string } }
   | { functionCall: { name: string; args: Record<string, unknown>; id?: string }; thoughtSignature?: string }
-  | { functionResponse: { name: string; response: Record<string, unknown>; id?: string } }
+  | {
+      functionResponse: {
+        name: string
+        response: Record<string, unknown>
+        id?: string
+        /** 工具结果带的图（Gemini 3 起支持放在 functionResponse 里） */
+        parts?: { inlineData: { mimeType: string; data: string } }[]
+      }
+    }
 
 interface GeminiContent {
   role: 'user' | 'model'
@@ -85,8 +94,14 @@ function toGeminiContents(messages: (UserMessage | AssistantMessage)[]): GeminiC
     if (m.type === 'user') {
       if (m.toolUseResult !== undefined) {
         const id = m.sourceToolCallId
+        const images = toolResultImages(m).map((b) => ({ inlineData: { mimeType: b.mediaType, data: b.data } }))
         push('user', [{
-          functionResponse: { name: names.get(id ?? '') ?? 'unknown', response: { result: m.toolUseResult }, ...callId(id) },
+          functionResponse: {
+            name: names.get(id ?? '') ?? 'unknown',
+            response: { result: m.toolUseResult },
+            ...callId(id),
+            ...(images.length > 0 ? { parts: images } : {}),
+          },
         }])
         continue
       }

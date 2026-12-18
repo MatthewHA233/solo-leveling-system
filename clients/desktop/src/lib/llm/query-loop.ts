@@ -26,7 +26,9 @@ import type {
   UserMessage,
   AssistantMessage,
   ContentBlock,
+  ImageBlock,
   StopReason,
+  ToolOutput,
 } from './types'
 import type { QueryOptions } from './api'
 
@@ -64,7 +66,8 @@ export interface QueryParams {
   apiOptions: QueryOptions
   maxIterations?: number    // 默认 8（对应 agent-loop.ts 的 maxIterations）
   onEvent?: (event: QueryEvent) => void
-  executeTool?: (call: ToolCall) => Promise<string>
+  /** 返回文字，或文字加几张图（图跟着工具结果给模型看，见 types.ts toolResultImages） */
+  executeTool?: (call: ToolCall) => Promise<ToolOutput>
   /**
    * 每批工具跑完、下一次请求模型之前调一次：把排队的消息（主人中途说的话、后台任务通知）接进这一轮。
    * 只在工具结果之后接，不会拆开 tool_use 和它的结果（Claude Code query.ts 的 mid-turn drain）
@@ -332,13 +335,20 @@ export async function runQueryLoop(params: QueryParams): Promise<Message[]> {
 
     for (const call of toolCalls) {
       let result: string
+      let images: readonly ImageBlock[] = []
       if (apiOptions.signal?.aborted) {
         // 执行到一半被打断：剩下的不再执行，但每个 tool_use 都要有结果，否则下一轮接口报错
         result = '已被主人打断，未执行'
       } else {
         onEvent?.({ type: 'toolCallStarted', call })
         try {
-          result = await executeTool(call)
+          const out = await executeTool(call)
+          if (typeof out === 'string') {
+            result = out
+          } else {
+            result = out.text
+            images = out.images
+          }
         } catch (err) {
           result = `工具执行错误: ${err instanceof Error ? err.message : String(err)}`
         }
@@ -354,7 +364,8 @@ export async function runQueryLoop(params: QueryParams): Promise<Message[]> {
         timestamp: new Date().toISOString(),
         message: {
           role: 'user',
-          content: result,
+          // 带图的结果：图放在 content 里，toolUseResult 仍是文字
+          content: images.length > 0 ? [...images, { type: 'text', text: result }] : result,
         },
         toolUseResult: result,
         sourceToolCallId: call.id,

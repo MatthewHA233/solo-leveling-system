@@ -21,6 +21,7 @@ import { logModelUsage } from './model-usage'
 import { isSolevupDbAvailable, solevupGetActiveModelApiKey } from '../solevupdb'
 import type { ModelApiKeyInfo } from '../solevupdb'
 import type { ApiStreamChunk, CacheMark, QueryOptions } from './api'
+import { toolResultImages } from './types'
 import type { AssistantMessage, ContentBlock, Message, UserMessage } from './types'
 
 const PROVIDER_ANTHROPIC = 'anthropic'
@@ -78,11 +79,16 @@ type CacheControl = { type: 'ephemeral'; ttl?: '1h' }
 const CACHE_1H: CacheControl = { type: 'ephemeral', ttl: '1h' }
 const CACHE_5M: CacheControl = { type: 'ephemeral' }
 
+/** 工具结果里能放的：文字和图（看视频画面这类工具截的图跟着结果走） */
+type AnthropicToolResultPart =
+  | { type: 'text'; text: string }
+  | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } }
+
 type AnthropicBlock = (
   | { type: 'text'; text: string }
   | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } }
   | { type: 'tool_use'; id: string; name: string; input: unknown }
-  | { type: 'tool_result'; tool_use_id: string; content: string }
+  | { type: 'tool_result'; tool_use_id: string; content: string | AnthropicToolResultPart[] }
 ) & { cache_control?: CacheControl }
 
 interface AnthropicMessage {
@@ -127,7 +133,14 @@ function toAnthropicMessages(messages: (UserMessage | AssistantMessage)[], asSys
   for (const m of messages) {
     if (m.type === 'user') {
       if (m.toolUseResult !== undefined) {
-        push('user', [{ type: 'tool_result', tool_use_id: m.sourceToolCallId ?? 'unknown', content: m.toolUseResult }])
+        const images = toolResultImages(m)
+        const content: string | AnthropicToolResultPart[] = images.length === 0
+          ? m.toolUseResult
+          : [
+              { type: 'text', text: m.toolUseResult },
+              ...images.map((b): AnthropicToolResultPart => ({ type: 'image', source: { type: 'base64', media_type: b.mediaType, data: b.data } })),
+            ]
+        push('user', [{ type: 'tool_result', tool_use_id: m.sourceToolCallId ?? 'unknown', content }])
       } else {
         const text = textOf(m.message.content)
         if (Array.isArray(m.message.content)) {

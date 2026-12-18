@@ -71,7 +71,7 @@ import type { ChatSessionInfo, SessionMessage } from './lib/agent/agent-memory'
 import { createTitleFlow, DEFAULT_SESSION_TITLE, type TitleFlow } from './lib/ai/session-title-flow'
 
 // Agent Tools
-import { TOOL_DEFINITIONS, executeAgentTool } from './lib/agent/agent-tools'
+import { TOOL_DEFINITIONS, executeAgentTool, toolOutputText } from './lib/agent/agent-tools'
 
 // OpenAI Chat Completions tools → Realtime API flat tools
 // Chat 格式: { type: 'function', function: { name, description, parameters } }
@@ -2118,7 +2118,7 @@ export default function App() {
           setChatMessages((prev) => [...prev, toolCallMessage(toolCall, new Date().toISOString())])
           let result: string
           try {
-            result = await executeAgentTool(payload.name, payload.arguments)
+            result = toolOutputText(await executeAgentTool(payload.name, payload.arguments))
           } catch (err) {
             result = `工具执行失败：${err instanceof Error ? err.message : String(err)}`
           }

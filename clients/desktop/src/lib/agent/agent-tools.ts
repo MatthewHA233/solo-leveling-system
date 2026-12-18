@@ -6,7 +6,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { fetchPerceptionSpans, fetchBiliSpans, fetchActivityBlocks, fetchActivityPalette } from '../local-api'
 import type { PerceptionSpan, BiliSpan } from '../local-api'
 import type { ActivityPalette } from '../../types'
-import type { ToolDefinition } from '../llm/types'
+import type { ToolDefinition, ToolOutput } from '../llm/types'
 import { DAYNIGHT_TOOLS } from './agent-tools-daynight'
 import { TRANSCRIBE_TOOLS } from './agent-tools-transcribe'
 import { APP_TOOLS } from './agent-tools-apps'
@@ -19,12 +19,14 @@ import { ICON_TOOLS } from './agent-tools-icons'
 import { WEBPAGE_TOOLS } from './agent-tools-webpage'
 import { THOUGHT_TOOLS } from './agent-tools-thoughts'
 import { PROTOCOL_TOOLS } from './agent-tools-protocol'
+import { VIDEO_FRAME_TOOLS } from './agent-tools-frames'
 
 // ── 内部 Tool 接口 ──
 
 interface Tool {
   readonly definition: ToolDefinition
-  execute(args: Record<string, unknown>): Promise<string>
+  /** 文字，或文字加几张图（看视频画面截的图跟着结果给模型看） */
+  execute(args: Record<string, unknown>): Promise<ToolOutput>
 }
 
 // ── 工具辅助函数 ──
@@ -512,13 +514,14 @@ const ALL_TOOLS: readonly Tool[] = [
   ...WEBPAGE_TOOLS,
   ...ICON_TOOLS,
   ...PROTOCOL_TOOLS,
+  ...VIDEO_FRAME_TOOLS,
 ]
 
 /** 发给 AI 的工具定义列表（OpenAI function calling 格式） */
 export const TOOL_DEFINITIONS: readonly ToolDefinition[] = ALL_TOOLS.map(t => t.definition)
 
-/** 按名称执行工具，返回结果字符串 */
-export async function executeAgentTool(name: string, argsJson: string): Promise<string> {
+/** 按名称执行工具，返回结果（文字，或文字加几张图） */
+export async function executeAgentTool(name: string, argsJson: string): Promise<ToolOutput> {
   const tool = ALL_TOOLS.find(t => t.definition.function.name === name)
   if (!tool) return `未知工具：${name}`
 
@@ -528,4 +531,11 @@ export async function executeAgentTool(name: string, argsJson: string): Promise<
   } catch (err) {
     return `工具执行失败：${err instanceof Error ? err.message : String(err)}`
   }
+}
+
+/** 只要文字的地方（实时语音的工具结果）：带的图拿掉，说一句 */
+export function toolOutputText(out: ToolOutput): string {
+  if (typeof out === 'string') return out
+  return out.images.length > 0 ? `${out.text}
+（附的 ${out.images.length} 张画面这里看不了）` : out.text
 }

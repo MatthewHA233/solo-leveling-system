@@ -36,6 +36,9 @@ export interface ToolResultBlock {
 
 export type ContentBlock = TextBlock | ImageBlock | ToolUseBlock | ToolResultBlock
 
+/** 工具执行的返回：一段文字，或文字加几张图（图只给模型看，聊天里那一行只显示文字） */
+export type ToolOutput = string | { readonly text: string; readonly images: readonly ImageBlock[] }
+
 // ── ToolDefinition (OpenAI function calling wire format) ──
 
 export interface ToolDefinition {
@@ -146,6 +149,16 @@ export function isHumanTurn(m: Message): m is UserMessage {
 
 export function isToolResult(m: Message): m is UserMessage {
   return m.type === 'user' && m.toolUseResult !== undefined
+}
+
+/**
+ * 工具结果里带的图片（「看视频画面」这类工具截给模型看的）。图放在 message.content 里，toolUseResult 仍是那段文字。
+ * 发给哪家时各自放进工具结果里（anthropic-stream.ts、gemini-stream.ts）；OpenAI 格式的工具结果放不了图，
+ * api.ts 在这一批工具结果后面另起一条 user 消息带上
+ */
+export function toolResultImages(m: UserMessage): ImageBlock[] {
+  if (m.toolUseResult === undefined || typeof m.message.content === 'string') return []
+  return m.message.content.filter((b): b is ImageBlock => b.type === 'image')
 }
 
 export function isAssistantMessage(m: Message): m is AssistantMessage {

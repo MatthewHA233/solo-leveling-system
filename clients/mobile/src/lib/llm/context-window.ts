@@ -291,10 +291,16 @@ export function dropOldImages(messages: readonly Message[], over = MAX_HISTORY_I
       continue
     }
     full = true
+    dropped += images
+    if (m.toolUseResult !== undefined) {
+      // 工具截给模型看的图：拿掉，结果后面写一句，要再看就重新调用
+      const result = `${m.toolUseResult}\n（附的 ${images} 张画面已经不在上下文里，要再看就重新调用这个工具）`
+      out[i] = { ...m, message: { ...m.message, content: result }, toolUseResult: result }
+      continue
+    }
     const text = m.message.content.map((b) => (b.type === 'text' ? b.text : '')).join('')
     const note = `（主人发过 ${images} 张图片，已经不在上下文里）`
     out[i] = { ...m, message: { ...m.message, content: text ? `${note}\n${text}` : note } }
-    dropped += images
   }
   return { messages: dropped > 0 ? dropUsage(out) : out, dropped }
 }

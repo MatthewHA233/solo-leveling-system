@@ -232,6 +232,7 @@ ${agentPersona}
   - GetComputerStatus：查询本机 active/idle/afk 状态记录
   - GetBiliHistory：查询 B 站观看历史（会标出哪些已经转录）
   - FindVideoTranscript：在转录好的视频里按标题或内容找原话，不用${agentCallUser}先打开那个视频
+  - GetVideoFrames：截视频某几个时间点的画面来看（转录里的时间点，一个或几个；或者一段时间里均匀截几张）。转录的话说不清、要看画面上是什么（幻灯片、代码、图表、界面、动作）时用
   - TranscribeVideos：让电脑在后台下载并转录 B 站视频（${agentCallUser}没点名转哪个时先列出来确认）。转好或失败时系统会发通知给你，不用等
   - GetAppUsageByDay：看某一天（或连着几天）各应用用了多久、挂着哪些活动标签，回顾一天时用
   - ClassifyApps：给应用挂活动标签（一个应用可以挂几个）。你自己分的会标成待确认，分完把分法念给${agentCallUser}听，${agentCallUser}认了再带 confirmed=true；拿不准的先不分
