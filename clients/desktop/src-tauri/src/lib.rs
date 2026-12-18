@@ -143,6 +143,16 @@ fn exit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 
+/// 把主窗口叫回来（再点一次应用图标、托盘菜单「显示主窗口」、单击托盘图标）。
+/// 先还原最小化：只 show + set_focus 时，最小化着的窗口还缩在任务栏里，看起来是「点了没反应」
+fn bring_main_window_back<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
 /// Anthropic 流式聊天：前端组好 body，这里走代理发出去，事件 anthropic-stream-{streamId} 推回来
 #[tauri::command]
 async fn anthropic_stream_start(
@@ -1864,11 +1874,8 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            // 已有实例运行时，聚焦主窗口
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.show();
-                let _ = w.set_focus();
-            }
+            // 已有实例运行时，把主窗口叫回来
+            bring_main_window_back(app);
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -2034,12 +2041,7 @@ pub fn run() {
                 .menu(&menu)
                 .tooltip("Solevup")
                 .on_menu_event(|app, event| match event.id().as_ref() {
-                    "tray_show" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
-                    }
+                    "tray_show" => bring_main_window_back(app),
                     "tray_quit" => app.exit(0),
                     _ => {}
                 })
@@ -2049,11 +2051,7 @@ pub fn run() {
                         button_state: tauri::tray::MouseButtonState::Up,
                         ..
                     } = event {
-                        let app = tray.app_handle();
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
+                        bring_main_window_back(tray.app_handle());
                     }
                 })
                 .build(app)?;

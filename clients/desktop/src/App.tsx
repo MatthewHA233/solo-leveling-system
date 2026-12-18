@@ -3881,6 +3881,7 @@ export default function App() {
                   onTrackModeChange={setTrackMode}
                   pinnedPos={pinnedPos}
                   onPinPos={setPinnedPos}
+                  active={mainView === 'daynight'}
                 />
             </ScreenBezel>
           </div>

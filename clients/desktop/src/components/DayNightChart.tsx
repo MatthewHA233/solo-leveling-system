@@ -56,6 +56,8 @@ interface Props {
   onTrackModeChange?: (mode: 'apps' | 'bili') => void
   pinnedPos?: { col: number; y: number; minute: number } | null
   onPinPos?: (pos: { col: number; y: number; minute: number } | null) => void
+  /** 昼夜表是不是主舞台上正在看的那一页：切回来时（看的是今天）滚到现在 */
+  active?: boolean
 }
 
 function getAppTrackLabel(): string {
@@ -1382,7 +1384,7 @@ function ScrollingZoneLabels({ params }: { params: GridParams }) {
 
 const NO_ISLANDS: readonly IslandPlacement[] = []
 
-export default function DayNightChart({ activityBlocks, plannedBlocks, planNodes, islandPlacements = NO_ISLANDS, activityPalette, recordLayer, onRecordLayerChange, editMode, selectedTagId, selectedPlanNodeId, onEditModeToggle, canUndo = false, canRedo = false, onUndo, onRedo, onApplyDrag, perceptionSpans: rawPerceptionSpans = [], biliSpans = [], selectedDate, onSpanClick, onSpanHover, onAppSpanHover, onBiliSpanHover, trackMode = 'apps', onTrackModeChange, pinnedPos, onPinPos }: Props) {
+export default function DayNightChart({ activityBlocks, plannedBlocks, planNodes, islandPlacements = NO_ISLANDS, activityPalette, recordLayer, onRecordLayerChange, editMode, selectedTagId, selectedPlanNodeId, onEditModeToggle, canUndo = false, canRedo = false, onUndo, onRedo, onApplyDrag, perceptionSpans: rawPerceptionSpans = [], biliSpans = [], selectedDate, onSpanClick, onSpanHover, onAppSpanHover, onBiliSpanHover, trackMode = 'apps', onTrackModeChange, pinnedPos, onPinPos, active = true }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const hoveredIdRef = useRef<string | null>(null)
@@ -2125,15 +2127,23 @@ export default function DayNightChart({ activityBlocks, plannedBlocks, planNodes
   }
 
   // 自动滚动到当前时间 / 最早活动
-  // 只在日期切换时触发，不随活动增删重置位置
+  //   · 换了日期滚一次；切回昼夜表时看的是今天，也滚到现在（别的日子留在原处）。不随活动增删重置位置
+  //   · 量到真实高度以后才滚：没量到时格子尺寸是默认的、画布也没撑开，滚过去会被夹回 0 点，
+  //     应用启动时舞台还没撑开就是这样，之前「打开昼夜表不在现在」就是它
   const scrollKeyRef = useRef('')
+  const wasActiveRef = useRef(false)
+  const sized = chartAreaH > 0
   useEffect(() => {
-    const key = selectedDate.toDateString()
-    if (scrollKeyRef.current === key) return
-    scrollKeyRef.current = key
-
+    if (!active) { wasActiveRef.current = false; return }
+    if (!sized) return
     const container = containerRef.current
     if (!container) return
+    const reopened = !wasActiveRef.current
+    wasActiveRef.current = true
+    const key = selectedDate.toDateString()
+    if (scrollKeyRef.current === key && !(reopened && isToday)) return
+    scrollKeyRef.current = key
+
     let targetMin: number
     if (isToday) {
       const now = new Date()
@@ -2146,10 +2156,11 @@ export default function DayNightChart({ activityBlocks, plannedBlocks, planNodes
       targetMin = Math.max(0, earliest - p.minutesPerCol)
     }
     const targetCol = Math.max(0, Math.floor(targetMin / p.minutesPerCol) - 1)
-    const scrollX = targetCol * p.colStride
-    setTimeout(() => { container.scrollLeft = scrollX }, 100)
+    // colX 算上了小时组和时区之间的间距；排在缩放保位置那一下之后（同一帧里后排的后跑）
+    const scrollX = targetCol === 0 ? 0 : colX(targetCol, p)
+    requestAnimationFrame(() => { container.scrollLeft = scrollX })
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedDate, isToday, p.minutesPerCol, p.colStride])
+  }, [active, sized, selectedDate, isToday, p])
 
   // 图例：从感知 tags 提取一级标签，带每分类累计时长 + 子标签明细
   const tagLegend = useMemo(() => {
